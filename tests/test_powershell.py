@@ -268,8 +268,7 @@ def test_install_ps1_passes_upgrade_to_install_py(home, flag, suffix):
     result = run_pwsh(script, home)
     assert result.stdout.splitlines() == [
         "uv python install --default",
-        "uv sync --locked",
-        f"uv run install.py -a -y{suffix}",
+        f"uv run --locked --no-dev install.py -a -y{suffix}",
     ], result.stderr
 
 

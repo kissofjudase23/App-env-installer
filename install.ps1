@@ -129,8 +129,8 @@ function Install-Python {
     param([switch] $Upgrade)
     # No version argument: uv reads it from .python-version; --default adds python to ~/.local/bin
     Invoke-Native uv @('python', 'install', '--default')
-    Invoke-Native uv @('sync', '--locked')
-    $installArgs = @('run', 'install.py', '-a', '-y')
+    # Runtime deps only; the first make lint/test/check adds the dev group (uv run syncs it)
+    $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-a', '-y')
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
 }

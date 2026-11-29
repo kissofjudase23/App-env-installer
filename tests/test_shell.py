@@ -417,8 +417,7 @@ def test_setup_python_passes_upgrade(home, args, flag):
     result = run_shell("bash", script, home, str(INSTALL_SH), *args)
     assert result.stdout.splitlines() == [
         "uv python install --default",
-        "uv sync --locked",
-        f"uv run install.py -a -y{flag}",
+        f"uv run --locked --no-dev install.py -a -y{flag}",
     ], result.stderr
 
 

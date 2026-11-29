@@ -475,12 +475,12 @@ function brew_bundle() {
 function setup_python() {
     # No argument: uv reads the version from .python-version
     uv python install --default
-    uv sync --locked
+    local args=(-a -y)
     if ((UPGRADE == 1)); then
-        uv run install.py -a -y --upgrade
-    else
-        uv run install.py -a -y
+        args+=(--upgrade)
     fi
+    # Runtime deps only; the first make lint/test/check adds the dev group (uv run syncs it)
+    uv run --locked --no-dev install.py "${args[@]}"
 }
 
 # Every step goes in STEPS, so the plan printed up front matches what runs
