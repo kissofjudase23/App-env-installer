@@ -67,6 +67,9 @@ jobs:
               'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'zoxide') {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool not on PATH" }
           }
+          # An MSIX app, so not on PATH like the tools above
+          winget list --id Microsoft.WindowsTerminal --exact --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Terminal not installed' }
           # The ~/.gitconfig stub must pull in the repo gitconfig
           if ((git config --global --includes --get init.defaultBranch) -ne 'main') { throw 'gitconfig stub not applied' }
           # profile.ps1 must stay silent, and load through the $PROFILE stub
@@ -82,7 +85,7 @@ jobs:
           # The init.vim stub must load the vimrc, whose first launch installs vim-plug and the plugins
           nvim --headless '+PlugInstall --sync' +qa
           if ($LASTEXITCODE -ne 0) { throw 'nvim PlugInstall failed' }
-          foreach ($plugin in 'molokai', 'kanagawa.nvim', 'nerdtree', 'ale', 'vim-easy-align', 'ack.vim', 'vim-go') {
+          foreach ($plugin in 'molokai', 'kanagawa.nvim', 'nerdtree', 'ale', 'vim-easy-align', 'fzf', 'fzf.vim', 'vim-go') {
             if (-not (Test-Path "$HOME\.vim\plugged\$plugin\.git")) { throw "$plugin not installed" }
           }
           make check

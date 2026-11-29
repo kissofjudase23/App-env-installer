@@ -5,6 +5,9 @@
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 
 set nocompatible
+" Before any other option or non-ASCII text (:help 'encoding'); nvim always uses utf-8
+set encoding=utf-8
+scriptencoding utf-8
 
 " Before any <leader> mapping, including plugins' ('\' is also the default)
 let mapleader = '\'
@@ -33,7 +36,9 @@ Plug 'rebelot/kanagawa.nvim', has('nvim') ? {} : {'on': []}
 Plug 'preservim/nerdtree'
 Plug 'dense-analysis/ale'
 Plug 'junegunn/vim-easy-align'
-Plug 'mileszs/ack.vim'
+" The Vim side of fzf only; the fzf binary comes from the OS packages
+Plug 'junegunn/fzf'
+Plug 'junegunn/fzf.vim'
 Plug 'fatih/vim-go'
 call plug#end()
 
@@ -56,6 +61,7 @@ endif
 " basic vim setting
 " :help option-list
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+" plug#end() already enabled these; they remain for a first launch whose vim-plug download failed
 filetype plugin indent on    " enable filetype-specific plugins
 set number                   " enable line numbers
 set autoindent               " enable autoindent
@@ -81,7 +87,6 @@ set ruler                    " show the line and column number of the cursor pos
 set cc=120
 set splitbelow
 set splitright
-set encoding=utf-8
 " Windows tools still write CRLF files; show them without ^M, keep new files LF
 let &fileformats = has('win32') ? 'unix,dos' : 'unix'
 
@@ -108,7 +113,6 @@ nnoremap <C-L> <C-W><C-L>
 nnoremap <C-H> <C-W><C-H>
 
 syntax on
-set t_Co=256
 " plugins are missing until the first PlugInstall finishes
 silent! execute 'colorscheme' (has('nvim') ? 'kanagawa-wave' : 'molokai')
 
@@ -157,28 +161,16 @@ endif
 
 
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
-" Ack.vim
-" https://github.com/mileszs/ack.vim
+" fzf.vim (needs fzf >= 0.63)
+" https://github.com/junegunn/fzf.vim
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
-if executable('rg')
-  let g:ackprg = 'rg --vimgrep --smart-case'
-endif
+" :Files lists with $FZF_DEFAULT_COMMAND (fd, set by common.sh); previews use bat when installed
+nnoremap <C-p> :Files<CR>
+" :Rg searches file contents with ripgrep; type the pattern, then narrow the matches in fzf
+nnoremap <C-f> :Rg<space>
 
-" Ctrl-f starts an :Ack search; :Ack! does not jump to the first result
-nnoremap <C-f> :Ack<space>
-
-" Keyboard Shortcuts
-" ?    a quick summary of these keys, repeat to close
-" o    to open (same as Enter)
-" O    to open and close the quickfix window
-" go   to preview file, open but maintain focus on ack.vim results
-" t    to open in new tab
-" T    to open in new tab without moving to it
-" h    to open in horizontal split
-" H    to open in horizontal split, keeping focus on the results
-" v    to open in vertical split
-" gv   to open in vertical split, keeping focus on the results
-" q    to close the quickfix window
+" Also :Buffers, :History (recent files), :GFiles? (git status), :Lines, :Commands
+" In the list: Ctrl-t / Ctrl-x / Ctrl-v open in a tab / split / vsplit; Tab marks several
 
 
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""

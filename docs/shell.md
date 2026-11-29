@@ -5,7 +5,7 @@
 ## Shell Setup
 
 - **zsh** + [oh-my-zsh](https://ohmyz.sh/), with the [starship](https://starship.rs/) prompt (also used by bash).
-- oh-my-zsh plugins: `sudo`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, plus `direnv`, `docker`, `docker-compose`, `golang`, `uv`, `gh`, `zoxide`, `tig`, `tmux`, `fzf` when their tool is installed (see [zshrc.zsh](../assets/shell/zshrc.zsh)).
+- oh-my-zsh plugins: `sudo`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, plus `direnv`, `docker`, `docker-compose`, `golang`, `uv`, `gh`, `zoxide`, `tig`, `tmux`, `aws`, `azure` (`az`), `gcloud`, `terraform`, `fzf` when their tool is installed (see [zshrc.zsh](../assets/shell/zshrc.zsh)).
 - Bash and zsh share environment settings via [common.sh](../assets/shell/common.sh). Besides `PATH`, the editor and the tool integrations, it sets `LANG` and `LC_ALL` to `C.UTF-8` (Linux; this overrides a locale such as `LC_CTYPE=UTF-8` that macOS ssh clients forward) and `REQUESTS_CA_BUNDLE` to the system CA bundle (Linux), and on macOS `LANG=en_US.UTF-8` and `HOMEBREW_NO_AUTO_UPDATE=1` (`brew install` skips its automatic `brew update`; `install.sh --upgrade` runs it). `~/.shell_local` cannot override these ([why](configuration.md#machine-specific-settings)).
 - Windows: PowerShell 7 loads [profile.ps1](../assets/shell/profile.ps1), which mirrors `common.sh`; see [windows.md](windows.md#shell).
 - Directory jumping uses [zoxide](https://github.com/ajeetdsouza/zoxide): `z <dir>`, or `j <dir>` (alias kept for autojump habits); `zi` / `ji` pick interactively with fzf.
@@ -30,11 +30,11 @@ Go versions are managed by Go's official [toolchain mechanism](https://go.dev/do
 
 Neovim and Vim share the same config (`assets/editor/vimrc.vim`), linked to `~/.vimrc` and `~/.config/nvim/init.vim` on macOS and Linux. Windows installs Neovim only, loading the config through a stub at `%LOCALAPPDATA%\nvim\init.vim`.
 
-Vim plugins are managed by [vim-plug](https://github.com/junegunn/vim-plug), which bootstraps itself and installs plugins on first launch. Included plugins: molokai (Vim colorscheme), kanagawa.nvim (Neovim colorscheme, needs a truecolor terminal), NERDTree, ALE, vim-easy-align, ack.vim, vim-go.
+Vim plugins are managed by [vim-plug](https://github.com/junegunn/vim-plug), which bootstraps itself and installs plugins on first launch. Included plugins: molokai (Vim colorscheme), kanagawa.nvim (Neovim colorscheme, needs a truecolor terminal), NERDTree, ALE, vim-easy-align, fzf.vim, vim-go.
 
-Go: on Neovim ≥ 0.11, `gopls` runs through the native LSP client (with staticcheck); on Vim and older Neovim, vim-go uses `gopls` as its metalinter. ack.vim searches with `ripgrep`.
+Go: on Neovim ≥ 0.11, `gopls` runs through the native LSP client (with staticcheck); on Vim and older Neovim, vim-go uses `gopls` as its metalinter. fzf.vim (needs fzf ≥ 0.63) lists files with `fd` (`FZF_DEFAULT_COMMAND`), searches contents with `ripgrep` and previews with `bat`.
 
-Keys: `Ctrl-h/j/k/l` move between splits, `[e` / `]e` jump between ALE problems, `F5` toggles NERDTree, `Ctrl-f` starts `:Ack`, `Space` toggles a fold, `ga` starts EasyAlign (e.g. `gaip=`), and `F4` strips trailing whitespace. In Neovim, `t<Enter>` opens a terminal split (zsh, `pwsh` on Windows) and `Esc` leaves terminal mode. Undo history persists across sessions (Vim: `~/.vim/undo`, Neovim: its state dir). Search is case-insensitive unless the pattern has capitals.
+Keys: `Ctrl-h/j/k/l` move between splits, `[e` / `]e` jump between ALE problems, `F5` toggles NERDTree, `Ctrl-p` picks a file (`:Files`), `Ctrl-f` starts a ripgrep search (`:Rg`; also `:Buffers`, `:History`), `Space` toggles a fold, `ga` starts EasyAlign (e.g. `gaip=`), and `F4` strips trailing whitespace. In Neovim, `t<Enter>` opens a terminal split (zsh, `pwsh` on Windows) and `Esc` leaves terminal mode. Undo history persists across sessions (Vim: `~/.vim/undo`, Neovim: its state dir). Search is case-insensitive unless the pattern has capitals.
 
 To manage plugins later (`:PlugClean` removes plugins dropped from the vimrc):
 

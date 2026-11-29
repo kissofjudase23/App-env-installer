@@ -11,6 +11,7 @@
       "Packages": [
         { "PackageIdentifier": "Git.Git" },
         { "PackageIdentifier": "Microsoft.PowerShell" },
+        { "PackageIdentifier": "Microsoft.WindowsTerminal" },
         { "PackageIdentifier": "ezwinports.make" },
         { "PackageIdentifier": "astral-sh.uv" },
         { "PackageIdentifier": "GoLang.Go" },

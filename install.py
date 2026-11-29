@@ -15,13 +15,13 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from enum import Enum, unique
 from pathlib import Path
 from typing import NoReturn
 
 import click
-import prettytable as pt
 import yaml
 
 ROOT = Path(__file__).resolve().parent
@@ -130,6 +130,35 @@ def run(cmd: list[str], *, dry_run: bool) -> None:
         subprocess.run(cmd, check=True)
 
 
+def run_parallel(cmds: list[list[str]], *, dry_run: bool) -> None:
+    """Run cmds side by side (one per CPU); each one's output is printed only if it fails."""
+    for cmd in cmds:
+        click.echo(f"$ {' '.join(cmd)}")
+    if dry_run or not cmds:
+        return
+
+    def timed(cmd: list[str]) -> tuple[subprocess.CompletedProcess, float]:
+        start = time.monotonic()
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        return result, time.monotonic() - start
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=min(len(cmds), os.cpu_count() or 1)) as pool:
+        futures = {pool.submit(timed, cmd): cmd for cmd in cmds}
+        for future in as_completed(futures):
+            label = futures[future][-1]
+            result, seconds = future.result()
+            if result.returncode == 0:
+                click.echo(f"done {label} ({seconds:.0f}s)")
+                continue
+            # kept together, so the output of commands running side by side never interleaves
+            click.echo(f"{result.stdout}{result.stderr}".rstrip(), err=True)
+            click.echo(f"failed {label} (exit code {result.returncode})", err=True)
+            failed.append(label)
+    if failed:
+        raise InstallerError(f"{len(failed)} of {len(cmds)} commands failed: {', '.join(failed)}")
+
+
 def fetch(url: str) -> bytes:
     req = urllib.request.Request(url)
     # A token lifts GitHub's anonymous rate limit; unredirected so downloads never receive it
@@ -215,19 +244,6 @@ def default_base_dirs(home: Path, system: str) -> dict[str, Path]:
         "documents": windows_documents(),
         "local_app_data": Path(os.environ["LOCALAPPDATA"]),
     }
-
-
-class GitAgent:
-    def __init__(self, *, dry_run: bool = False):
-        self.dry_run = dry_run
-
-    def clone(self, repo: str, dst: Path) -> None:
-        if (dst / ".git").is_dir():
-            click.echo(f"skip {dst}: already cloned")
-            return
-        if not self.dry_run:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--recurse-submodules", repo, str(dst)], dry_run=self.dry_run)
 
 
 class ConfigMgr:
@@ -319,7 +335,6 @@ class Installer:
         *,
         home: Path,
         system: str,
-        git_agent: GitAgent,
         config_mgr: ConfigMgr,
         base_dirs: dict[str, Path] | None = None,
         assume_yes: bool = False,
@@ -329,7 +344,6 @@ class Installer:
         self.home = home
         self.system = system
         self.base_dirs = base_dirs if base_dirs is not None else default_base_dirs(home, system)
-        self.git_agent = git_agent
         self.config_mgr = config_mgr
         self.assume_yes = assume_yes
         self.dry_run = dry_run
@@ -337,10 +351,8 @@ class Installer:
 
     def _confirm(self, title: str, pairs: list[tuple]) -> bool:
         click.echo(f"\n{title}:")
-        tb = pt.PrettyTable()
-        tb.field_names = ["src", "dst"]
-        tb.add_rows([[str(src), str(dst)] for src, dst in pairs])
-        click.echo(tb)
+        for src, dst in pairs:
+            click.echo(f"  {src} -> {dst}")
         return self.assume_yes or click.confirm("Do you want to continue?", default=False)
 
     def _entries(self, key: str) -> list[dict]:
@@ -359,7 +371,12 @@ class Installer:
             return
 
         for src, dst in pairs:
-            self.git_agent.clone(src, dst)
+            if (dst / ".git").is_dir():
+                click.echo(f"skip {dst}: already cloned")
+                continue
+            if not self.dry_run:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+            run(["git", "clone", "--recurse-submodules", src, str(dst)], dry_run=self.dry_run)
 
     def link_dotfiles(self) -> None:
         entries = self._entries("dotfiles")
@@ -509,8 +526,8 @@ class Installer:
         if not self._confirm("Prepare to install go tools", pairs):
             return
 
-        for pkg, _ in pairs:
-            run([go or "go", "install", pkg], dry_run=self.dry_run)
+        # go install takes one module per call, but go commands can safely share the caches
+        run_parallel([[go or "go", "install", pkg] for pkg, _ in pairs], dry_run=self.dry_run)
 
 
 def run_steps(steps: list[tuple[str, Callable[[], None]]], *, mode: str, dry_run: bool) -> None:
@@ -590,7 +607,6 @@ def cli(
         installer = Installer(
             home=Path.home(),
             system=check_supported(),
-            git_agent=GitAgent(dry_run=dry_run),
             config_mgr=ConfigMgr(),
             assume_yes=assume_yes,
             dry_run=dry_run,

@@ -4,7 +4,7 @@
 
 This project uses `uv` for Python dependency management.
 
-Run `make` (or `make help`) to list all targets with descriptions. On Windows, `make` (installed by `install.ps1`) runs its recipes in PowerShell 7, and `install`/`upgrade`/`check` use the Windows variants.
+Run `make` (or `make help`) to list all targets with descriptions. On Windows, `make` (installed by `install.ps1`) runs its recipes in PowerShell 7, and `help`/`install`/`upgrade`/`pslint`/`check` use the Windows variants.
 
 | Target              | Description                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |

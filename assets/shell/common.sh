@@ -77,14 +77,12 @@ function editor_env() {
     if command -v nvim > /dev/null 2>&1; then
         export VISUAL='nvim'
         export EDITOR="$VISUAL"
-        export GIT_EDITOR='nvim'
         alias vi='nvim'
         alias vim='nvim'
         alias vimdiff='nvim -d'
     else
         export VISUAL='vim'
         export EDITOR="$VISUAL"
-        export GIT_EDITOR='vim'
         alias vi='vim'
     fi
 }
