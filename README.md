@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
    - creates `~/.gitconfig.local` if missing,
    - installs the Meslo and Mononoki Nerd Fonts from the official release, sha256-verified (Linux and Windows; macOS gets them from the Brewfile),
    - clones oh-my-zsh (macOS, Linux),
-   - installs the Go tools with `go install` (tools already in `~/go/bin` are skipped).
+   - installs the Go tools with `go install`, side by side (tools already in the Go bin directory, by default `~/go/bin`, are skipped).
 
 The `aws`, `az`, `gcloud` and `terraform` CLIs are opt-in: add `--cloud` (`-Cloud` on Windows) ([details](docs/configuration.md#optional-cloud-clis)).
 

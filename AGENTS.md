@@ -14,7 +14,7 @@ Two-stage install:
    - `ensure_gitconfig_local` – creates a commented placeholder `~/.gitconfig.local` (never overwrites).
    - `install_fonts` – `nerd_fonts` archives from the latest ryanoasis/nerd-fonts release (sha256 digest checked, `.ttf` only). Linux: `~/.local/share/fonts/NerdFonts/<name>`, then `fc-cache` (skipped on WSL). Windows: `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts\<name>`, registered under HKCU (`register_windows_font`; values of files a newer release dropped are removed). macOS fonts come from `packages/Brewfile`. Installed fonts are skipped; with `--upgrade`, a font is replaced only when its `.release` file (`FONT_RELEASE_FILE`) differs from the latest release tag.
    - `clone_git_repos` – skips when `dst/.git` exists.
-   - `install_go_tools` – `go install` each `go_tools` entry whose binary (`go_tool_binary`) is missing from the Go bin dir (`go_bin_dir`: `go env GOBIN GOPATH`, which also sees `go env -w`; environment variables when `go` is missing), or every entry with `--upgrade`; skips with a warning if `go` is missing.
+   - `install_go_tools` – `go install` (side by side through `run_parallel`, one per CPU, printing each one's output only if it fails) each `go_tools` entry whose binary (`go_tool_binary`) is missing from the Go bin dir (`go_bin_dir`: `go env GOBIN GOPATH`, which also sees `go env -w`; environment variables when `go` is missing), or every entry with `--upgrade`; skips with a warning if `go` is missing.
    - Flags: `-d` (default), `-g`, `-f`, `-t`, `-a`, `-y`, `--upgrade` (affects only `-f`/`-t`; warns without `-f`, `-t` or `-a`), `--dry-run`. Every side effect must honor `dry_run`.
    - All paths resolve from `ROOT = Path(__file__).resolve().parent`; never rely on cwd.
 

@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from enum import Enum, unique
 from pathlib import Path
@@ -128,6 +129,35 @@ def run(cmd: list[str], *, dry_run: bool) -> None:
     click.echo(f"$ {' '.join(cmd)}")
     if not dry_run:
         subprocess.run(cmd, check=True)
+
+
+def run_parallel(cmds: list[list[str]], *, dry_run: bool) -> None:
+    """Run cmds side by side (one per CPU); each one's output is printed only if it fails."""
+    for cmd in cmds:
+        click.echo(f"$ {' '.join(cmd)}")
+    if dry_run or not cmds:
+        return
+
+    def timed(cmd: list[str]) -> tuple[subprocess.CompletedProcess, float]:
+        start = time.monotonic()
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        return result, time.monotonic() - start
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=min(len(cmds), os.cpu_count() or 1)) as pool:
+        futures = {pool.submit(timed, cmd): cmd for cmd in cmds}
+        for future in as_completed(futures):
+            label = futures[future][-1]
+            result, seconds = future.result()
+            if result.returncode == 0:
+                click.echo(f"done {label} ({seconds:.0f}s)")
+                continue
+            # kept together, so the output of commands running side by side never interleaves
+            click.echo(f"{result.stdout}{result.stderr}".rstrip(), err=True)
+            click.echo(f"failed {label} (exit code {result.returncode})", err=True)
+            failed.append(label)
+    if failed:
+        raise InstallerError(f"{len(failed)} of {len(cmds)} commands failed: {', '.join(failed)}")
 
 
 def fetch(url: str) -> bytes:
@@ -509,8 +539,8 @@ class Installer:
         if not self._confirm("Prepare to install go tools", pairs):
             return
 
-        for pkg, _ in pairs:
-            run([go or "go", "install", pkg], dry_run=self.dry_run)
+        # go install takes one module per call, but go commands can safely share the caches
+        run_parallel([[go or "go", "install", pkg] for pkg, _ in pairs], dry_run=self.dry_run)
 
 
 def run_steps(steps: list[tuple[str, Callable[[], None]]], *, mode: str, dry_run: bool) -> None:

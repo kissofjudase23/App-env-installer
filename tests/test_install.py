@@ -92,7 +92,12 @@ def make_installer(
 @pytest.fixture
 def commands(monkeypatch) -> list[list[str]]:
     recorded: list[list[str]] = []
-    monkeypatch.setattr(install.subprocess, "run", lambda cmd, **_: recorded.append(cmd))
+
+    def record(cmd, **_):
+        recorded.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(install.subprocess, "run", record)
     return recorded
 
 
@@ -497,7 +502,31 @@ def test_install_go_tools_runs_go_install(tmp_path, home, commands, go):
     tools = ["example.com/a@latest", "example.com/b@v1"]
     make_installer(tmp_path, home, go_tools=tools).install_go_tools()
 
-    assert commands == [["/usr/bin/go", "install", tool] for tool in tools]
+    # they run side by side, so in no particular order
+    assert sorted(commands) == [["/usr/bin/go", "install", tool] for tool in tools]
+
+
+def test_install_go_tools_reports_every_failure(tmp_path, home, monkeypatch, capsys, go):
+    tools = ["example.com/a@latest", "example.com/b@latest", "example.com/c@latest"]
+    ran = []
+
+    def fake_run(cmd, **_):
+        ran.append(cmd[-1])
+        failed = cmd[-1] != tools[1]
+        return subprocess.CompletedProcess(cmd, int(failed), "", f"{cmd[-1]} broke" * failed)
+
+    monkeypatch.setattr(install.subprocess, "run", fake_run)
+    installer = make_installer(tmp_path, home, go_tools=tools)
+
+    with pytest.raises(install.InstallerError, match="2 of 3 commands failed") as error:
+        installer.install_go_tools()
+
+    assert sorted(ran) == tools
+    assert sorted(str(error.value).split(": ", 1)[1].split(", ")) == [tools[0], tools[2]]
+    out = capsys.readouterr()
+    assert f"done {tools[1]}" in out.out
+    assert f"{tools[0]} broke" in out.err
+    assert f"failed {tools[2]} (exit code 1)" in out.err
 
 
 @pytest.mark.parametrize(
@@ -522,7 +551,7 @@ def test_install_go_tools_skips_installed_unless_upgrade(
     make_installer(tmp_path, home, upgrade=upgrade, go_tools=tools).install_go_tools()
 
     expected = {"a": tools[0], "b": tools[1]}
-    assert commands == [["/usr/bin/go", "install", expected[name]] for name in installed]
+    assert sorted(commands) == [["/usr/bin/go", "install", expected[name]] for name in installed]
 
 
 def test_install_go_tools_skips_without_go(tmp_path, home, commands, capsys):
