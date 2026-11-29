@@ -179,10 +179,12 @@ def test_install_ps1_dot_source_does_not_run_main(home):
 
 
 # Invoke-Native is replaced by a recorder that prints each winget import and its package IDs;
-# Get-WingetUpgradeSkip is pinned, so the result does not depend on which processes run
+# Get-WingetUpgradeSkip is pinned (from the IDs it is given), so running processes do not matter
 WINGET_SCRIPT = """
 . '{install}'
-function Get-WingetUpgradeSkip {{ @('GitHub.Copilot', 'Microsoft.PowerShell') }}
+function Get-WingetUpgradeSkip($Ids) {{
+    @('GitHub.Copilot', 'Microsoft.PowerShell') | Where-Object {{ $Ids -contains $_ }}
+}}
 function Invoke-Native($Command, $Arguments) {{
     $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
     $ids = (Get-Content $file -Raw | ConvertFrom-Json).Sources.Packages.PackageIdentifier
@@ -227,26 +229,42 @@ function Get-Process {{
     param([string] $Name)
     if (@({running}) -contains $Name) {{ $Name }}
 }}
-Get-WingetUpgradeSkip 6> $null
+Get-WingetUpgradeSkip -Ids @({ids}) 6>&1
 """
+MAIN_IDS = ["Git.Git", "Microsoft.PowerShell", "Microsoft.WindowsTerminal", "GitHub.Copilot"]
+
+
+def ps_list(names: list[str]) -> str:
+    return ", ".join(f"'{name}'" for name in names)
 
 
 @pytest.mark.parametrize(
-    ("running", "expected"),
+    ("ids", "running", "expected"),
     [
-        ([], []),
-        (["pwsh"], ["Microsoft.PowerShell"]),
-        (["WindowsTerminal"], ["Microsoft.WindowsTerminal"]),
-        (["pwsh", "WindowsTerminal"], ["Microsoft.PowerShell", "Microsoft.WindowsTerminal"]),
+        (MAIN_IDS, [], ["GitHub.Copilot"]),
+        (MAIN_IDS, ["pwsh"], ["GitHub.Copilot", "Microsoft.PowerShell"]),
+        (MAIN_IDS, ["WindowsTerminal"], ["GitHub.Copilot", "Microsoft.WindowsTerminal"]),
+        (
+            MAIN_IDS,
+            ["pwsh", "WindowsTerminal"],
+            ["GitHub.Copilot", "Microsoft.PowerShell", "Microsoft.WindowsTerminal"],
+        ),
+        # the cloud list has none of them: nothing to skip, and nothing printed
+        (["Amazon.AWSCLI"], ["pwsh", "WindowsTerminal"], []),
     ],
+    ids=["idle", "pwsh", "terminal", "both", "other-file"],
 )
-def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, running, expected):
-    # Copilot CLI updates itself, so it is always skipped
+def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, running, expected):
     script = UPGRADE_SKIP_SCRIPT.format(
-        install=INSTALL_PS1, running=", ".join(f"'{name}'" for name in running)
+        install=INSTALL_PS1, ids=ps_list(ids), running=ps_list(running)
     )
     result = run_pwsh(script, home)
-    assert result.stdout.splitlines() == ["GitHub.Copilot", *expected], result.stderr
+    lines = result.stdout.splitlines()
+    skipped = [line for line in lines if not line.startswith("Skip upgrading ")]
+    announced = [line.split()[2] for line in lines if line.startswith("Skip upgrading ")]
+    assert skipped == expected, result.stderr
+    # one message per running package; Copilot CLI, which updates itself, is skipped silently
+    assert announced == [pkg for pkg in expected if pkg != "GitHub.Copilot"], result.stderr
 
 
 # Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them

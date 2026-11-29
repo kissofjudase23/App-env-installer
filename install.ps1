@@ -81,11 +81,13 @@ function Assert-Windows {
     }
 }
 
-# Package IDs winget must not upgrade now. Copilot CLI updates its portable exe in place, so winget
-# refuses to remove the "modified" package; the installers of PowerShell 7 (MSI) and Windows Terminal
-# (MSIX) cannot replace a running pwsh, or would close the terminal this script runs in.
+# Which of the package $Ids winget must not upgrade now. Copilot CLI updates its portable exe in place,
+# so winget refuses to remove the "modified" package; the installers of PowerShell 7 (MSI) and Windows
+# Terminal (MSIX) cannot replace a running pwsh, or would close the terminal this script runs in.
 function Get-WingetUpgradeSkip {
-    $skip = @('GitHub.Copilot')
+    param([string[]] $Ids = @())
+    $skip = @()
+    if ($Ids -contains 'GitHub.Copilot') { $skip += 'GitHub.Copilot' }
     $running = [ordered]@{
         'Microsoft.PowerShell' = @('pwsh', 'close every pwsh, then from cmd run: winget upgrade Microsoft.PowerShell')
         'Microsoft.WindowsTerminal' = @(
@@ -94,6 +96,7 @@ function Get-WingetUpgradeSkip {
         )
     }
     foreach ($id in $running.Keys) {
+        if ($Ids -notcontains $id) { continue }
         $process, $hint = $running[$id]
         if (Get-Process $process -ErrorAction SilentlyContinue) {
             $skip += $id
@@ -146,8 +149,12 @@ function Install-WingetPackage {
         Invoke-WingetImport $File -NoUpgrade
         return
     }
+    # Only this file's packages, so -Cloud does not repeat the skip messages for the main list
+    $ids = foreach ($source in (Get-Content $File -Raw | ConvertFrom-Json).Sources) {
+        foreach ($package in $source.Packages) { $package.PackageIdentifier }
+    }
     # One pass each: the skipped packages are only installed when missing, the rest also upgraded
-    $skip = Get-WingetUpgradeSkip
+    $skip = @(Get-WingetUpgradeSkip -Ids $ids)
     Invoke-WingetImport $File -Ids $skip -Only -NoUpgrade
     Invoke-WingetImport $File -Ids $skip -Except
 }
