@@ -247,7 +247,7 @@ APT_SUITE_FALLBACK="noble"
 AWS_CLI_ROOT="/usr/local/aws-cli"
 GO_MIN_VERSION="1.21"
 GO_ROOT="/usr/local/go"
-FZF_MIN_VERSION="0.48"
+FZF_MIN_VERSION="0.63"
 NVIM_MIN_VERSION="0.11"
 NVIM_ROOT="/opt/nvim"
 # GitHub-release binaries; ahead of /usr/bin on PATH, so they win over apt's older copies
@@ -358,7 +358,7 @@ function install_release_tools_for_ubuntu() {
     arch="$(ubuntu_arch go)"
     rust_arch="$(ubuntu_arch rust)"
 
-    # 24.04's apt fzf (0.44) is too old for `fzf --bash` / `fzf --zsh`
+    # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
     if ! version_at_least "${FZF_MIN_VERSION}" "${current}" || ! keep_installed "fzf ${current}"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf

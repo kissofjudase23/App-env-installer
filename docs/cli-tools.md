@@ -165,6 +165,10 @@ git branch | fzf             # pick from any list
 Inside fzf, type space-separated terms; `'word` matches exactly, `^start`, `end$`, `!exclude`.
 `Tab` multi-selects where supported.
 
+In Vim and Neovim, [fzf.vim](https://github.com/junegunn/fzf.vim) brings the same picker to files
+(`Ctrl-p`, `:Files`), file contents (`Ctrl-f`, `:Rg <pattern>`), `:Buffers` and `:History`
+([shell.md](shell.md#editor)).
+
 ## zoxide
 
 zoxide remembers the directories you `cd` into and ranks them by frequency and recency.

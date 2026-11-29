@@ -342,11 +342,11 @@ def coreutils_path(tmp_path: Path) -> str:
     ("fzf_version", "ours", "args", "expected"),
     [
         (
-            "0.56.3",
+            "0.65.2",
             ["delta"],
             [],
             [
-                f"fzf 0.56.3 {KEEP}",
+                f"fzf 0.65.2 {KEEP}",
                 "install eza",
                 f"delta {KEEP}",
                 "install starship",
@@ -354,11 +354,11 @@ def coreutils_path(tmp_path: Path) -> str:
             ],
         ),
         (
-            "0.56.3",
+            "0.65.2",
             [],
             [],
             [
-                f"fzf 0.56.3 {KEEP}",
+                f"fzf 0.65.2 {KEEP}",
                 "install eza",
                 "install delta",
                 "install starship",
@@ -366,7 +366,7 @@ def coreutils_path(tmp_path: Path) -> str:
             ],
         ),
         (
-            "0.29.0",
+            "0.56.3",
             ["delta"],
             [],
             [
@@ -378,7 +378,7 @@ def coreutils_path(tmp_path: Path) -> str:
             ],
         ),
         (
-            "0.56.3",
+            "0.65.2",
             ["delta"],
             ["--upgrade"],
             [

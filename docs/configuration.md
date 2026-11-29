@@ -98,7 +98,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
-| fzf, eza, delta, starship, Neovim (Ubuntu) | Installs eza, delta and starship when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.48 / 0.11 | Reinstalls the latest GitHub releases |
+| fzf, eza, delta, starship, Neovim (Ubuntu) | Installs eza, delta and starship when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Reinstalls the latest GitHub releases |
 | Go tools | Installs those missing from the Go bin directory (`go env GOBIN`, or `bin` under the first `GOPATH` entry; default `~/go/bin`) | Reinstalls all at the version in `config.yaml` (e.g. `@latest`) |
 | Cloud CLIs, only with `--cloud` (`-Cloud`) ([details](#optional-cloud-clis)) | Installs missing ones; on Ubuntu, the AWS CLI when `/usr/local/bin/aws` is missing | Also upgrades them; on Ubuntu, reinstalls the latest AWS CLI |
 | Nerd Fonts (Linux, Windows) | Installs missing ones | Replaces a font when the latest release differs from the one recorded in its `.release` file |
@@ -109,7 +109,7 @@ Neither kind of run updates the following; update them yourself:
 | Component | How |
 | --- | --- |
 | oh-my-zsh | `omz update` (oh-my-zsh also offers updates by itself every couple of weeks) |
-| Vim / Neovim plugins | `:PlugUpdate`, and `:PlugUpgrade` for vim-plug itself |
+| Vim / Neovim plugins | `:PlugUpdate`, and `:PlugUpgrade` for vim-plug itself; after a pull that changes the plugin list, `:PlugInstall` adds new plugins and `:PlugClean` removes dropped ones |
 | Go in `/usr/local/go` (Ubuntu) | Usually not needed: projects get newer Go versions through `GOTOOLCHAIN`. For a newer bootstrap, `sudo rm -rf /usr/local/go` and re-run `install.sh` |
 | Python patch releases | `uv python upgrade` |
 | PSFzf, PSScriptAnalyzer (Windows) | `Update-PSResource PSFzf, PSScriptAnalyzer` in `pwsh` |
