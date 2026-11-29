@@ -80,7 +80,6 @@ def make_installer(
     return install.Installer(
         home=home,
         system=system,
-        git_agent=install.GitAgent(dry_run=dry_run),
         config_mgr=install.ConfigMgr(config_path),
         base_dirs=base_dirs(home),
         assume_yes=assume_yes,
@@ -387,7 +386,6 @@ def test_repo_config_windows_uses_only_stubs(home):
     installer = install.Installer(
         home=home,
         system="Windows",
-        git_agent=install.GitAgent(),
         config_mgr=install.ConfigMgr(),
         base_dirs=base_dirs(home),
     )

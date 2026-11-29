@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import NoReturn
 
 import click
-import prettytable as pt
 import yaml
 
 ROOT = Path(__file__).resolve().parent
@@ -247,19 +246,6 @@ def default_base_dirs(home: Path, system: str) -> dict[str, Path]:
     }
 
 
-class GitAgent:
-    def __init__(self, *, dry_run: bool = False):
-        self.dry_run = dry_run
-
-    def clone(self, repo: str, dst: Path) -> None:
-        if (dst / ".git").is_dir():
-            click.echo(f"skip {dst}: already cloned")
-            return
-        if not self.dry_run:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--recurse-submodules", repo, str(dst)], dry_run=self.dry_run)
-
-
 class ConfigMgr:
     LISTS = ("dotfiles", "git_repos", "nerd_fonts", "go_tools")
 
@@ -349,7 +335,6 @@ class Installer:
         *,
         home: Path,
         system: str,
-        git_agent: GitAgent,
         config_mgr: ConfigMgr,
         base_dirs: dict[str, Path] | None = None,
         assume_yes: bool = False,
@@ -359,7 +344,6 @@ class Installer:
         self.home = home
         self.system = system
         self.base_dirs = base_dirs if base_dirs is not None else default_base_dirs(home, system)
-        self.git_agent = git_agent
         self.config_mgr = config_mgr
         self.assume_yes = assume_yes
         self.dry_run = dry_run
@@ -367,10 +351,8 @@ class Installer:
 
     def _confirm(self, title: str, pairs: list[tuple]) -> bool:
         click.echo(f"\n{title}:")
-        tb = pt.PrettyTable()
-        tb.field_names = ["src", "dst"]
-        tb.add_rows([[str(src), str(dst)] for src, dst in pairs])
-        click.echo(tb)
+        for src, dst in pairs:
+            click.echo(f"  {src} -> {dst}")
         return self.assume_yes or click.confirm("Do you want to continue?", default=False)
 
     def _entries(self, key: str) -> list[dict]:
@@ -389,7 +371,12 @@ class Installer:
             return
 
         for src, dst in pairs:
-            self.git_agent.clone(src, dst)
+            if (dst / ".git").is_dir():
+                click.echo(f"skip {dst}: already cloned")
+                continue
+            if not self.dry_run:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+            run(["git", "clone", "--recurse-submodules", src, str(dst)], dry_run=self.dry_run)
 
     def link_dotfiles(self) -> None:
         entries = self._entries("dotfiles")
@@ -620,7 +607,6 @@ def cli(
         installer = Installer(
             home=Path.home(),
             system=check_supported(),
-            git_agent=GitAgent(dry_run=dry_run),
             config_mgr=ConfigMgr(),
             assume_yes=assume_yes,
             dry_run=dry_run,

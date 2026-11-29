@@ -5,6 +5,9 @@
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 
 set nocompatible
+" Before any other option or non-ASCII text (:help 'encoding'); nvim always uses utf-8
+set encoding=utf-8
+scriptencoding utf-8
 
 " Before any <leader> mapping, including plugins' ('\' is also the default)
 let mapleader = '\'
@@ -56,6 +59,7 @@ endif
 " basic vim setting
 " :help option-list
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+" plug#end() already enabled these; they remain for a first launch whose vim-plug download failed
 filetype plugin indent on    " enable filetype-specific plugins
 set number                   " enable line numbers
 set autoindent               " enable autoindent
@@ -81,7 +85,6 @@ set ruler                    " show the line and column number of the cursor pos
 set cc=120
 set splitbelow
 set splitright
-set encoding=utf-8
 " Windows tools still write CRLF files; show them without ^M, keep new files LF
 let &fileformats = has('win32') ? 'unix,dos' : 'unix'
 
@@ -108,7 +111,6 @@ nnoremap <C-L> <C-W><C-L>
 nnoremap <C-H> <C-W><C-H>
 
 syntax on
-set t_Co=256
 " plugins are missing until the first PlugInstall finishes
 silent! execute 'colorscheme' (has('nvim') ? 'kanagawa-wave' : 'molokai')
 

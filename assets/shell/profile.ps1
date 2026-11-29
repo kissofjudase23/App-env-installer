@@ -50,7 +50,6 @@ if (Test-Command fd) {
 if (Test-Command nvim) {
     $env:VISUAL = 'nvim'
     $env:EDITOR = 'nvim'
-    $env:GIT_EDITOR = 'nvim'
     Set-Alias -Name vi -Value nvim
     Set-Alias -Name vim -Value nvim
     function vimdiff { nvim -d @args }

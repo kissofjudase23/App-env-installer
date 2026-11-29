@@ -44,7 +44,7 @@ so nothing breaks on a machine that lacks one.
 | fzf `Ctrl-R` | Fuzzy-searches shell history |
 | `MANPAGER` | Renders man pages through `bat` with syntax highlighting (set when bat is installed) |
 | `GIT_PAGER=delta` | Set when delta is installed, so `git diff/log/show` render through delta |
-| `vi`, `vim`, `vimdiff` | Run Neovim when it is installed, which also becomes `EDITOR`, `VISUAL` and `GIT_EDITOR`; otherwise `vi` runs Vim |
+| `vi`, `vim`, `vimdiff` | Run Neovim when it is installed, which also becomes `EDITOR` and `VISUAL` (git's editor, unless `core.editor` is set); otherwise `vi` runs Vim |
 | `tree` | `tree -C`: always colored |
 | `grep`, `egrep`, `fgrep` | `--color=auto` (Linux) |
 | `ssh` | Runs with `TERM=xterm-256color`, because remote hosts may lack the terminfo entry for tmux or your local terminal |

@@ -115,12 +115,12 @@ def test_profile_uses_nvim_as_editor(tmp_path, home):
     fake.chmod(0o755)
     pwsh_dir = str(Path(shutil.which("pwsh") or "pwsh").parent)
     script = (
-        f". '{PROFILE}'; $env:VISUAL; $env:EDITOR; $env:GIT_EDITOR; "
+        f". '{PROFILE}'; $env:VISUAL; $env:EDITOR; "
         "(Get-Alias vi).Definition; (Get-Alias vim).Definition; "
         "[bool](Get-Command vimdiff -CommandType Function -ErrorAction Ignore)"
     )
     result = run_pwsh(script, home, path=os.pathsep.join([str(bin_dir), pwsh_dir]))
-    assert result.stdout.splitlines() == ["nvim"] * 5 + ["True"], result.stderr
+    assert result.stdout.splitlines() == ["nvim"] * 4 + ["True"], result.stderr
 
 
 # Completers report what they received, so the test sees the COMP_LINE / COMP_POINT protocol

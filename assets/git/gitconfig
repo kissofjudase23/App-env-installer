@@ -1,5 +1,5 @@
 [core]
-    # editor comes from $GIT_EDITOR / $VISUAL / $EDITOR
+    # editor comes from $VISUAL / $EDITOR (common.sh / profile.ps1), unless core.editor is set
     # checkout as-is, commit unix style line endings
     autocrlf = input
     # show non-ASCII file names as-is

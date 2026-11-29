@@ -459,7 +459,6 @@ function install_pkgs_for_darwin() {
 }
 
 function install_cloud_pkgs_for_darwin() {
-    load_brew_env
     brew_bundle packages/Brewfile.cloud
 }
 
