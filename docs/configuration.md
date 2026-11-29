@@ -139,6 +139,9 @@ Symlinks (macOS, Linux) and stubs (Windows) point at absolute paths in this repo
 | Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
 | Ubuntu | Go bootstrap | `sudo rm -rf /usr/local/go` |
 | Ubuntu | gh apt repository | `sudo rm /etc/apt/keyrings/githubcli-archive-keyring.gpg /etc/apt/sources.list.d/github-cli.list` |
+| Ubuntu | Cloud CLI apt repositories (`--cloud`) | `sudo rm /etc/apt/sources.list.d/{azure-cli,google-cloud-sdk,hashicorp}.list /etc/apt/keyrings/{microsoft,cloud.google,hashicorp}.asc` |
+| Ubuntu | AWS CLI (`--cloud`) | `sudo rm -rf /usr/local/aws-cli /usr/local/bin/aws /usr/local/bin/aws_completer` |
+| macOS | HashiCorp tap (`--cloud`) | `brew untap hashicorp/tap`, after `brew uninstall terraform` |
 | Ubuntu | uv | `rm ~/.local/bin/uv ~/.local/bin/uvx` |
 | macOS, Ubuntu | zsh in `/etc/shells` | `sudoedit /etc/shells`, only if you also remove zsh |
 | Windows | Nerd Fonts | Delete `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts` and the matching values under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` |

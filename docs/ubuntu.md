@@ -21,7 +21,7 @@ bash install.sh --help
 Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
-1. Add the gh apt repo, install [apt-packages.txt](../packages/apt-packages.txt) and the GitHub-release tools (fzf, neovim, eza, delta, starship), install `uv` into `~/.local/bin` (without letting its installer edit your shell rc files), and install the latest stable Go from [go.dev](https://go.dev/dl/) into `/usr/local/go` if `go` is missing or older than 1.21.
+1. Add the gh apt repo, install [apt-packages.txt](../packages/apt-packages.txt) and `uv` into `~/.local/bin` (without letting its installer edit your shell rc files), link `fdfind`/`batcat` as `fd`/`bat`, install the latest stable Go from [go.dev](https://go.dev/dl/) into `/usr/local/go` if `go` is missing or older than 1.21, then the GitHub-release tools (fzf, eza, delta, starship, neovim).
 2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`), then `uv run --locked --no-dev install.py -a -y` ([what it does](../README.md#how-it-works); fonts go to `~/.local/share/fonts/NerdFonts/`; only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
 3. Add `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`).
 

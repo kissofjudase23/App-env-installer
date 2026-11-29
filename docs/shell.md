@@ -5,7 +5,7 @@
 ## Shell Setup
 
 - **zsh** + [oh-my-zsh](https://ohmyz.sh/), with the [starship](https://starship.rs/) prompt (also used by bash).
-- oh-my-zsh plugins: `sudo`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, plus `direnv`, `docker`, `docker-compose`, `golang`, `uv`, `gh`, `zoxide`, `tig`, `tmux`, `fzf` when their tool is installed (see [zshrc.zsh](../assets/shell/zshrc.zsh)).
+- oh-my-zsh plugins: `sudo`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, plus `direnv`, `docker`, `docker-compose`, `golang`, `uv`, `gh`, `zoxide`, `tig`, `tmux`, `aws`, `azure` (`az`), `gcloud`, `terraform`, `fzf` when their tool is installed (see [zshrc.zsh](../assets/shell/zshrc.zsh)).
 - Bash and zsh share environment settings via [common.sh](../assets/shell/common.sh). Besides `PATH`, the editor and the tool integrations, it sets `LANG` and `LC_ALL` to `C.UTF-8` (Linux; this overrides a locale such as `LC_CTYPE=UTF-8` that macOS ssh clients forward) and `REQUESTS_CA_BUNDLE` to the system CA bundle (Linux), and on macOS `LANG=en_US.UTF-8` and `HOMEBREW_NO_AUTO_UPDATE=1` (`brew install` skips its automatic `brew update`; `install.sh --upgrade` runs it). `~/.shell_local` cannot override these ([why](configuration.md#machine-specific-settings)).
 - Windows: PowerShell 7 loads [profile.ps1](../assets/shell/profile.ps1), which mirrors `common.sh`; see [windows.md](windows.md#shell).
 - Directory jumping uses [zoxide](https://github.com/ajeetdsouza/zoxide): `z <dir>`, or `j <dir>` (alias kept for autojump habits); `zi` / `ji` pick interactively with fzf.
