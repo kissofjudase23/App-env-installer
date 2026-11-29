@@ -81,32 +81,75 @@ function Assert-Windows {
     }
 }
 
+# Package IDs winget must not upgrade now. Copilot CLI updates its portable exe in place, so winget
+# refuses to remove the "modified" package; the installers of PowerShell 7 (MSI) and Windows Terminal
+# (MSIX) cannot replace a running pwsh, or would close the terminal this script runs in.
+function Get-WingetUpgradeSkip {
+    $skip = @('GitHub.Copilot')
+    $running = [ordered]@{
+        'Microsoft.PowerShell' = @('pwsh', 'close every pwsh, then from cmd run: winget upgrade Microsoft.PowerShell')
+        'Microsoft.WindowsTerminal' = @(
+            'WindowsTerminal',
+            "Windows 11's Store copy updates itself; elsewhere close it, then from Windows PowerShell run: winget upgrade Microsoft.WindowsTerminal"
+        )
+    }
+    foreach ($id in $running.Keys) {
+        $process, $hint = $running[$id]
+        if (Get-Process $process -ErrorAction SilentlyContinue) {
+            $skip += $id
+            Write-Host "Skip upgrading $id while $process is running; $hint"
+        }
+    }
+    $skip
+}
+
+# winget import of the packages in $File, or of those whose ID is (-Only) or is not (-Except) in
+# $Ids; imports nothing when none are selected
+function Invoke-WingetImport {
+    param(
+        [Parameter(Mandatory)] [string] $File,
+        [string[]] $Ids = @(),
+        [switch] $Only,
+        [switch] $Except,
+        [switch] $NoUpgrade
+    )
+    $importArgs = @('--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    if ($NoUpgrade) { $importArgs += '--no-upgrade' }
+    if (-not ($Only -or $Except)) {
+        Invoke-Native winget (@('import', '--import-file', $File) + $importArgs)
+        return
+    }
+
+    $config = Get-Content $File -Raw | ConvertFrom-Json
+    $count = 0
+    foreach ($source in $config.Sources) {
+        $source.Packages = @($source.Packages | Where-Object {
+                ($Ids -contains $_.PackageIdentifier) -eq [bool]$Only
+            })
+        $count += $source.Packages.Count
+    }
+    if ($count -eq 0) { return }
+    $subset = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$(Split-Path $File -Leaf)"
+    # WriteAllText: UTF-8 without the BOM that 5.1's Set-Content -Encoding UTF8 adds
+    [IO.File]::WriteAllText($subset, ($config | ConvertTo-Json -Depth 5))
+    try {
+        Invoke-Native winget (@('import', '--import-file', $subset) + $importArgs)
+    } finally {
+        Remove-Item $subset -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-WingetPackage {
     param([string] $File = $PackagesFile, [switch] $Upgrade)
-    $common = @('--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-    # Install what is missing; import exits non-zero if any package fails
-    Invoke-Native winget (@('import', '--import-file', $File, '--no-upgrade') + $common)
-    if (-not $Upgrade) { return }
-
-    # Copilot CLI updates its portable exe in place, so winget refuses to remove the "modified" package
-    $skip = @('GitHub.Copilot')
-    # The PowerShell MSI cannot replace pwsh while it runs (Windows Terminal, make, CI steps)
-    if (Get-Process pwsh -ErrorAction SilentlyContinue) {
-        $skip += 'Microsoft.PowerShell'
-        Write-Host 'Skip upgrading PowerShell 7 while pwsh is running; close it, then from cmd run: winget upgrade Microsoft.PowerShell'
+    # import exits non-zero if any package fails
+    if (-not $Upgrade) {
+        Invoke-WingetImport $File -NoUpgrade
+        return
     }
-    $config = Get-Content $File -Raw | ConvertFrom-Json
-    foreach ($source in $config.Sources) {
-        $source.Packages = @($source.Packages | Where-Object { $skip -notcontains $_.PackageIdentifier })
-    }
-    $upgradeFile = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$(Split-Path $File -Leaf)"
-    # WriteAllText: UTF-8 without the BOM that 5.1's Set-Content -Encoding UTF8 adds
-    [IO.File]::WriteAllText($upgradeFile, ($config | ConvertTo-Json -Depth 5))
-    try {
-        Invoke-Native winget (@('import', '--import-file', $upgradeFile) + $common)
-    } finally {
-        Remove-Item $upgradeFile -ErrorAction SilentlyContinue
-    }
+    # One pass each: the skipped packages are only installed when missing, the rest also upgraded
+    $skip = Get-WingetUpgradeSkip
+    Invoke-WingetImport $File -Ids $skip -Only -NoUpgrade
+    Invoke-WingetImport $File -Ids $skip -Except
 }
 
 # winget installers update the registry PATH, not this session's

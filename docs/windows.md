@@ -17,7 +17,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1            # first run; l
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade   # also upgrade what is installed (make upgrade)
 ```
 
-`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with two exceptions. It skips PowerShell 7 itself while any `pwsh` window is open, because its installer cannot replace a running `pwsh`; close them and run `winget upgrade Microsoft.PowerShell` from `cmd` or Windows PowerShell. It never upgrades GitHub Copilot CLI: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
+`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions. It skips PowerShell 7 itself while any `pwsh` window is open, because its installer cannot replace a running `pwsh`; close them and run `winget upgrade Microsoft.PowerShell` from `cmd` or Windows PowerShell. It skips Windows Terminal while it runs, because its upgrade would close the terminal the installer runs in; on Windows 11 the Microsoft Store updates it, elsewhere close it and run `winget upgrade Microsoft.WindowsTerminal` from Windows PowerShell. It never upgrades GitHub Copilot CLI: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
 
 Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
@@ -32,7 +32,7 @@ Dotfiles are stub files pointing at absolute paths in this repo, so moving the r
 
 ## What Gets Installed
 
-[packages/winget-packages.json](../packages/winget-packages.json): Git, PowerShell 7, GNU make, uv, Go, Neovim, starship, fzf, fd, bat, delta, eza, zoxide, ripgrep, gh, jq, OpenSSL, shfmt, shellcheck, Claude Code (`claude`), GitHub Copilot CLI (`copilot`). Vim is not installed or configured on Windows.
+[packages/winget-packages.json](../packages/winget-packages.json): Git, PowerShell 7, Windows Terminal (preinstalled on Windows 11; Windows 10 gets it here), GNU make, uv, Go, Neovim, starship, fzf, fd, bat, delta, eza, zoxide, ripgrep, gh, jq, OpenSSL, shfmt, shellcheck, Claude Code (`claude`), GitHub Copilot CLI (`copilot`). Vim is not installed or configured on Windows.
 
 Neovim reads the shared [vimrc.vim](../assets/editor/vimrc.vim) through `%LOCALAPPDATA%\nvim\init.vim`. The first launch installs vim-plug and the plugins, as on the other systems ([details](shell.md)). `t<Enter>` opens a `pwsh` terminal, and `:!` runs in `cmd.exe`, Neovim's default on Windows.
 
@@ -58,6 +58,7 @@ Machine-specific settings, such as a corporate proxy, go in `~/.shell_local.ps1`
 
 ## Windows Terminal
 
+- `install.ps1` installs Windows Terminal where it is missing (Windows 10).
 - **Font**: the native Windows install puts the Nerd Fonts in place; Settings → Profiles → Defaults → Appearance → Font face → *MesloLGS Nerd Font*. Without a Nerd Font the prompt falls back to Cascadia, which has the powerline arrows but shows `�` for the OS logo and other icons. A font set on a single profile overrides Defaults.
 - **Default profile**: Settings → Startup → Default profile → PowerShell (7, not Windows PowerShell)
 - [Color schemes for Windows Terminal](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/master/windowsterminal)

@@ -67,6 +67,9 @@ jobs:
               'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'zoxide') {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool not on PATH" }
           }
+          # An MSIX app, so not on PATH like the tools above
+          winget list --id Microsoft.WindowsTerminal --exact --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Terminal not installed' }
           # The ~/.gitconfig stub must pull in the repo gitconfig
           if ((git config --global --includes --get init.defaultBranch) -ne 'main') { throw 'gitconfig stub not applied' }
           # profile.ps1 must stay silent, and load through the $PROFILE stub

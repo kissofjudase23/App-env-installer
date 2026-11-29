@@ -178,9 +178,11 @@ def test_install_ps1_dot_source_does_not_run_main(home):
     assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
 
 
-# Invoke-Native is replaced by a recorder that prints each winget import and its package IDs
+# Invoke-Native is replaced by a recorder that prints each winget import and its package IDs;
+# Get-WingetUpgradeSkip is pinned, so the result does not depend on which processes run
 WINGET_SCRIPT = """
 . '{install}'
+function Get-WingetUpgradeSkip {{ @('GitHub.Copilot', 'Microsoft.PowerShell') }}
 function Invoke-Native($Command, $Arguments) {{
     $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
     $ids = (Get-Content $file -Raw | ConvertFrom-Json).Sources.Packages.PackageIdentifier
@@ -197,27 +199,54 @@ Install-WingetPackage {flag} 6> $null
     [("", ["True True True"]), ("-Upgrade", ["True True True", "False False False"])],
     ids=["install", "upgrade"],
 )
-def test_install_ps1_skips_upgrading_pwsh_and_copilot(home, flag, expected):
-    # The test runs in pwsh, whose MSI cannot replace it; Copilot CLI updates itself
+def test_install_ps1_upgrade_only_installs_skipped_packages(home, flag, expected):
+    # With -Upgrade, one import installs the skipped packages if missing, one upgrades the rest
     packages = INSTALL_PS1.parent / "packages" / "winget-packages.json"
     total = packages.read_text().count("PackageIdentifier")
     result = run_pwsh(WINGET_SCRIPT.format(install=INSTALL_PS1, flag=flag), home)
-    counts = [str(total)] + [str(total - 2)] * (len(expected) - 1)
+    counts = [total] if flag == "" else [2, total - 2]
     assert result.stdout.splitlines() == [
         f"{line} {count}" for line, count in zip(expected, counts, strict=True)
     ], result.stderr
 
 
 def test_install_ps1_imports_cloud_packages_from_their_own_file(home):
-    # Nothing in the cloud list is skipped on upgrade
+    # Nothing in the cloud list is skipped, so -Upgrade needs a single import
     packages = INSTALL_PS1.parent / "packages" / "winget-cloud-packages.json"
     total = packages.read_text().count("PackageIdentifier")
     script = WINGET_SCRIPT.format(install=INSTALL_PS1, flag="-File $CloudPackagesFile -Upgrade")
     result = run_pwsh(script, home)
-    assert result.stdout.splitlines() == [
-        f"True False False {total}",
-        f"False False False {total}",
-    ], result.stderr
+    assert result.stdout.splitlines() == [f"False False False {total}"], result.stderr
+
+
+# Get-Process is replaced by a stub that finds only the listed processes
+UPGRADE_SKIP_SCRIPT = """
+. '{install}'
+function Get-Process {{
+    [CmdletBinding()]
+    param([string] $Name)
+    if (@({running}) -contains $Name) {{ $Name }}
+}}
+Get-WingetUpgradeSkip 6> $null
+"""
+
+
+@pytest.mark.parametrize(
+    ("running", "expected"),
+    [
+        ([], []),
+        (["pwsh"], ["Microsoft.PowerShell"]),
+        (["WindowsTerminal"], ["Microsoft.WindowsTerminal"]),
+        (["pwsh", "WindowsTerminal"], ["Microsoft.PowerShell", "Microsoft.WindowsTerminal"]),
+    ],
+)
+def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, running, expected):
+    # Copilot CLI updates itself, so it is always skipped
+    script = UPGRADE_SKIP_SCRIPT.format(
+        install=INSTALL_PS1, running=", ".join(f"'{name}'" for name in running)
+    )
+    result = run_pwsh(script, home)
+    assert result.stdout.splitlines() == ["GitHub.Copilot", *expected], result.stderr
 
 
 # Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them
