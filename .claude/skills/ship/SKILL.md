@@ -34,9 +34,10 @@ disable-model-invocation: true
    test plan what step 2 skipped.
 8. Wait for the checks in the background: right after `gh pr create` none are reported
    yet, so retry `gh pr checks <number>` until they are, then run
-   `gh pr checks <number> --watch --fail-fast --interval 30` with its output in a file
-   and read only the final table (watch reprints it on every refresh). Confirm every check
-   passed. On failure, show `gh run view <id> --log-failed`, summarize the cause and stop.
+   `gh pr checks <number> --watch --fail-fast --interval 30 > /dev/null`. Once it exits,
+   read the result from a plain `gh pr checks <number>` (exit code 0 only when every check
+   passed), not from watch's redrawn output, which can keep stale rows. On failure, show
+   `gh run view <id> --log-failed`, summarize the cause and stop.
 9. Ask the user whether to merge the PR and delete the remote branch. Only after they
    confirm, run `gh pr merge <number> --merge --delete-branch`; if they decline, stop here.
 10. Update local `master`: `git switch master` if needed, then `git fetch origin` and
