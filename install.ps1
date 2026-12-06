@@ -133,7 +133,7 @@ function Invoke-WingetImport {
         Invoke-Native winget (@('import', '--import-file', $File) + $importArgs)
         return
     }
-    $subset = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$(Split-Path $File -Leaf)"
+    $subset = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$PID-$(Split-Path $File -Leaf)"
     # WriteAllText: UTF-8 without the BOM that 5.1's Set-Content -Encoding UTF8 adds
     [IO.File]::WriteAllText($subset, ($config | ConvertTo-Json -Depth 5))
     try {
