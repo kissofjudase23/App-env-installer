@@ -480,15 +480,16 @@ function install_pkgs_for_darwin() {
     if ((UPGRADE == 1)); then
         brew update
     fi
-    brew_bundle packages/Brewfile
+    # One brew bundle installs everything in one batch, so the cloud casks download alongside
+    local brewfiles=(packages/Brewfile)
+    if ((CLOUD == 1)); then
+        brewfiles+=(packages/Brewfile.cloud)
+    fi
+    cat "${brewfiles[@]}" | brew_bundle -
 }
 
-function install_cloud_pkgs_for_darwin() {
-    brew_bundle packages/Brewfile.cloud
-}
-
-# brew bundle Brewfile $1. Without --upgrade only install what is missing, like winget import
-# --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
+# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
+# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
         brew bundle install --upgrade --file="$1"
@@ -516,10 +517,11 @@ function plan_steps() {
     fi
     case "${DETECTED_OS}" in
         Darwin)
-            STEPS=("install_pkgs_for_darwin|${missing} Homebrew packages (packages/Brewfile)")
+            local listed="packages/Brewfile"
             if ((CLOUD == 1)); then
-                STEPS+=("install_cloud_pkgs_for_darwin|${missing} cloud CLIs (packages/Brewfile.cloud)")
+                listed+=" + Brewfile.cloud"
             fi
+            STEPS=("install_pkgs_for_darwin|${missing} Homebrew packages (${listed})")
             ;;
         Linux)
             STEPS=(

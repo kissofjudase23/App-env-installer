@@ -464,46 +464,52 @@ def test_setup_python_passes_upgrade(home, args, flag):
     ], result.stderr
 
 
+# brew prints its arguments and saves the Brewfile it reads from stdin to ~/Brewfile.<n>
 DARWIN_PKGS_SCRIPT = """
 source "$1"
+cd "$(dirname "$1")"
 step="$2"
 shift 2
 load_brew_env() { :; }
-brew() { echo "brew $*"; }
+calls=0
+brew() {
+    echo "brew $*"
+    if [[ "$*" == *--file=-* ]]; then
+        calls=$((calls + 1))
+        cat > "${HOME}/Brewfile.${calls}"
+    fi
+}
 parse_args "$@"
 "${step}"
 """
+BREWFILE = (ROOT / "packages/Brewfile").read_text()
+BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
 
 
 @pytest.mark.parametrize(
-    ("step", "args", "expected"),
+    ("args", "expected", "brewfile"),
     [
+        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE),
         (
-            "install_pkgs_for_darwin",
-            [],
-            ["brew bundle install --no-upgrade --file=packages/Brewfile"],
-        ),
-        (
-            "install_pkgs_for_darwin",
             ["--upgrade"],
-            ["brew update", "brew bundle install --upgrade --file=packages/Brewfile"],
+            ["brew update", "brew bundle install --upgrade --file=-"],
+            BREWFILE,
         ),
+        (["--cloud"], ["brew bundle install --no-upgrade --file=-"], BREWFILE + BREWFILE_CLOUD),
         (
-            "install_cloud_pkgs_for_darwin",
-            [],
-            ["brew bundle install --no-upgrade --file=packages/Brewfile.cloud"],
-        ),
-        (
-            "install_cloud_pkgs_for_darwin",
-            ["--upgrade"],
-            ["brew bundle install --upgrade --file=packages/Brewfile.cloud"],
+            ["--upgrade", "--cloud"],
+            ["brew update", "brew bundle install --upgrade --file=-"],
+            BREWFILE + BREWFILE_CLOUD,
         ),
     ],
     ids=["install", "upgrade", "cloud-install", "cloud-upgrade"],
 )
-def test_install_pkgs_for_darwin_upgrades_only_with_flag(home, step, args, expected):
-    result = run_shell("bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), step, *args)
+def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
+    result = run_shell(
+        "bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), "install_pkgs_for_darwin", *args
+    )
     assert result.stdout.splitlines() == expected, result.stderr
+    assert (home / "Brewfile.1").read_text() == brewfile
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it
@@ -704,7 +710,7 @@ UBUNTU_STEPS = [
     ("os_name", "args", "os_steps"),
     [
         ("Darwin", [], ["install_pkgs_for_darwin"]),
-        ("Darwin", ["--cloud"], ["install_pkgs_for_darwin", "install_cloud_pkgs_for_darwin"]),
+        ("Darwin", ["--cloud"], ["install_pkgs_for_darwin"]),
         ("Linux", ["--upgrade"], UBUNTU_STEPS),
         (
             "Linux",
