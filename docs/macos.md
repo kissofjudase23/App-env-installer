@@ -20,9 +20,10 @@ bash install.sh --help
 Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
-1. Install Homebrew (if missing) and run `brew bundle` with the [Brewfile](../packages/Brewfile) (includes Nerd Fonts).
-2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`), then `uv run --locked --no-dev install.py -a -y` ([what it does](../README.md#how-it-works); only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
-3. Add Homebrew's `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), also when it is the system `/bin/zsh`.
+1. Install Homebrew (if missing), then Go and uv from the [Brewfile](../packages/Brewfile).
+2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`) and start building the Go tools in the background (`uv run --locked --no-dev install.py -t -y`; only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
+3. Meanwhile, run `brew bundle` with the rest of the Brewfile (includes Nerd Fonts), then `install.py -d -f -g -y` ([what it does](../README.md#how-it-works)), and wait for the Go tools.
+4. Add Homebrew's `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), also when it is the system `/bin/zsh`.
 
 Both stages are idempotent and can be re-run safely. See [configuration.md](configuration.md) for what gets linked and how to run `install.py` by hand.
 
@@ -32,7 +33,7 @@ See [packages/Brewfile](../packages/Brewfile): formulae, `claude` (Claude Deskto
 
 `curl`, `openssl` (LibreSSL), `nc` and `dig` ship with macOS, so they are not in the Brewfile (Homebrew's `curl` is keg-only and would not be on `PATH`). Usage: [cli-tools.md](cli-tools.md#network-tools).
 
-Optional: `bash install.sh --cloud` (or `make install CLOUD=1`) also installs `aws`, `az`, `gcloud` and `terraform` from [packages/Brewfile.cloud](../packages/Brewfile.cloud) ([details](configuration.md#optional-cloud-clis)).
+Optional: `bash install.sh --cloud` (or `make install CLOUD=1`) also installs `aws`, `az`, `gcloud` and `terraform` from [packages/Brewfile.cloud](../packages/Brewfile.cloud), in the same `brew bundle` run as the Brewfile ([details](configuration.md#optional-cloud-clis)).
 
 To add a package, edit the Brewfile and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating)).
 

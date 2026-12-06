@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -40,6 +41,9 @@ ERROR_PRIVILEGE_NOT_HELD = 1314
 
 # Records the nerd-fonts release tag a font dir came from, so --upgrade skips current fonts
 FONT_RELEASE_FILE = ".release"
+
+# A go_tools version that names one exact release; any other query (latest, a branch) needs go list
+GO_SEMVER = re.compile(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+incompatible)?")
 
 GITCONFIG_LOCAL_TEMPLATE = """\
 # Machine-specific git settings (not tracked). Uncomment and set your identity.
@@ -122,6 +126,48 @@ def go_bin_dir(go: str | None, home: Path) -> Path:
     if gobin:
         return Path(gobin)
     return Path(gopath.split(os.pathsep)[0] or home / "go") / "bin"
+
+
+def go_version_tuple(version: str) -> tuple[int, int, int] | None:
+    match = re.match(r"go(\d+)\.(\d+)(?:\.(\d+))?", version)
+    if match is None:
+        return None
+    major, minor, patch = match.groups()
+    return int(major), int(minor), int(patch or 0)
+
+
+def go_build_info(go: str, binary: Path) -> tuple[str, str, str] | None:
+    """(Go version, main module path, module version) that built binary, from `go version -m`."""
+    result = subprocess.run([go, "version", "-m", str(binary)], capture_output=True, text=True)
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or not lines:
+        return None
+    # first line: "<binary>: go1.27.4"; then "\tmod\t<module path>\t<version>\t<sum>"
+    built_with = lines[0].rsplit(": ", 1)[-1]
+    for line in lines[1:]:
+        fields = line.split()
+        if len(fields) >= 3 and fields[0] == "mod":
+            return built_with, fields[1], fields[2]
+    return None
+
+
+def resolve_go_modules(go: str, queries: list[str]) -> dict[str, str]:
+    """Map each module@query (e.g. @latest) to the version it resolves to, in one go list call."""
+    if not queries:
+        return {}
+    # outside any module or workspace, so nothing around the cwd changes the answer
+    with tempfile.TemporaryDirectory() as cwd:
+        result = subprocess.run(
+            [go, "list", "-m", "-f", "{{.Path}} {{.Version}}", *queries],
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            env={**os.environ, "GOWORK": "off"},
+        )
+    lines = [line.split() for line in result.stdout.splitlines()]
+    if result.returncode != 0 or len(lines) != len(queries) or any(len(f) != 2 for f in lines):
+        raise InstallerError(result.stderr.strip() or f"unexpected go list output: {result.stdout}")
+    return {query: version for query, (_, version) in zip(queries, lines, strict=True)}
 
 
 def run(cmd: list[str], *, dry_run: bool) -> None:
@@ -513,21 +559,73 @@ class Installer:
             return
 
         gobin = go_bin_dir(go, self.home)
+        tools = self.config_mgr.go_tools
+        binaries = {pkg: gobin / go_tool_binary(pkg, self.system) for pkg in tools}
+        installed = {pkg: binary for pkg, binary in binaries.items() if binary.exists()}
+        # pkg -> (needs a rebuild, why); dry run stays offline and rebuilds every installed tool
+        checked = {}
+        if self.upgrade and installed and go is not None and not self.dry_run:
+            checked = self._check_go_tools(go, installed)
         pairs = []
-        for pkg in self.config_mgr.go_tools:
-            binary = gobin / go_tool_binary(pkg, self.system)
-            if not self.upgrade and binary.exists():
+        for pkg, binary in binaries.items():
+            if pkg in installed and not self.upgrade:
                 click.echo(f"skip {binary}: already installed (--upgrade to update)")
-            else:
-                pairs.append((pkg, gobin))
+                continue
+            if pkg in checked:
+                rebuild, why = checked[pkg]
+                click.echo(f"{'update' if rebuild else 'skip'} {binary}: {why}")
+                if not rebuild:
+                    continue
+            pairs.append((pkg, gobin))
         if not pairs:
-            click.echo("nothing to do: all go tools installed")
+            state = "up to date" if self.upgrade else "installed"
+            click.echo(f"nothing to do: all go tools {state}")
             return
         if not self._confirm("Prepare to install go tools", pairs):
             return
 
         # go install takes one module per call, but go commands can safely share the caches
         run_parallel([[go or "go", "install", pkg] for pkg, _ in pairs], dry_run=self.dry_run)
+
+    @staticmethod
+    def _check_go_tools(go: str, installed: dict[str, Path]) -> dict[str, tuple[bool, str]]:
+        """Whether each installed tool needs a rebuild, and why: newer module or older Go build."""
+        current_go = subprocess.run(
+            [go, "env", "GOVERSION"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        builds = {pkg: go_build_info(go, binary) for pkg, binary in installed.items()}
+        # module@query for every tool whose version is not one exact release, e.g. @latest
+        queries = {}
+        for pkg, build in builds.items():
+            version = pkg.split("@", 1)[1]
+            if build is not None and not GO_SEMVER.fullmatch(version):
+                queries[pkg] = f"{build[1]}@{version}"
+        try:
+            resolved = resolve_go_modules(go, sorted(set(queries.values())))
+        except InstallerError as e:
+            click.echo(f"cannot look up the latest go tool versions, updating all: {e}", err=True)
+            resolved = {}
+
+        checked = {}
+        for pkg, build in builds.items():
+            path, version = pkg.split("@", 1)
+            if build is None:
+                checked[pkg] = (True, "cannot read its build info")
+                continue
+            built_with, module, have = build
+            want = resolved.get(queries[pkg]) if pkg in queries else version
+            built, now = go_version_tuple(built_with), go_version_tuple(current_go)
+            if path != module and not path.startswith(f"{module}/"):
+                checked[pkg] = (True, f"built from {module}, not {path}")
+            elif want is None:
+                checked[pkg] = (True, f"cannot tell whether {module} {have} is the latest")
+            elif have != want:
+                checked[pkg] = (True, f"{module} {have} -> {want}")
+            elif built is not None and now is not None and built < now:
+                checked[pkg] = (True, f"built with {built_with}, rebuilding with {current_go}")
+            else:
+                checked[pkg] = (False, f"{module} {have} is up to date")
+        return checked
 
 
 def run_steps(steps: list[tuple[str, Callable[[], None]]], *, mode: str, dry_run: bool) -> None:
@@ -585,7 +683,7 @@ def check_supported() -> str:
 @click.option("-a", "--all", "install_all", is_flag=True, help="Run all actions.")
 @click.option("-y", "--yes", "assume_yes", is_flag=True, help="Skip confirmation prompts.")
 @click.option(
-    "--upgrade", is_flag=True, help="Reinstall Go tools and update fonts even when installed."
+    "--upgrade", is_flag=True, help="Also update installed Go tools and fonts that are outdated."
 )
 @click.option("--dry-run", is_flag=True, help="Print actions without changing anything.")
 def cli(

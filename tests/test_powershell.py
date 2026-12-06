@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -212,6 +213,41 @@ def test_install_ps1_upgrade_only_installs_skipped_packages(home, flag, expected
     ], result.stderr
 
 
+PACKAGE_IDS = [
+    package["PackageIdentifier"]
+    for source in json.loads((ROOT / "packages/winget-packages.json").read_text())["Sources"]
+    for package in source["Packages"]
+]
+TOOLCHAIN_IDS = ["GoLang.Go", "astral-sh.uv"]
+
+
+def test_install_ps1_toolchain_ids_are_winget_packages():
+    # Go and uv install first; an ID missing from the list would silently install nothing
+    text = INSTALL_PS1.read_text()
+    assert "$GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')" in text
+    assert set(TOOLCHAIN_IDS) <= set(PACKAGE_IDS)
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        # neither is skipped: one import each way, with only the two of them
+        ("-Only $GoToolchainIds", ["True False False 2"]),
+        ("-Only $GoToolchainIds -Upgrade", ["False False False 2"]),
+        # the rest: the skipped packages still get their own no-upgrade import
+        ("-Except $GoToolchainIds", [f"True True True {len(PACKAGE_IDS) - 2}"]),
+        (
+            "-Except $GoToolchainIds -Upgrade",
+            ["True True True 2", f"False False False {len(PACKAGE_IDS) - 4}"],
+        ),
+    ],
+    ids=["only", "only-upgrade", "except", "except-upgrade"],
+)
+def test_install_ps1_imports_toolchain_apart_from_the_rest(home, flag, expected):
+    result = run_pwsh(WINGET_SCRIPT.format(install=INSTALL_PS1, flag=flag), home)
+    assert result.stdout.splitlines() == expected, result.stderr
+
+
 def test_install_ps1_imports_cloud_packages_from_their_own_file(home):
     # Nothing in the cloud list is skipped, so -Upgrade needs a single import
     packages = INSTALL_PS1.parent / "packages" / "winget-cloud-packages.json"
@@ -270,9 +306,12 @@ def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, runnin
 # Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them
 INSTALL_STEP_SCRIPT = """
 . '{install}'
-function Install-WingetPackage([string] $File = $PackagesFile, [switch] $Upgrade) {{
-    Write-Output "import $(Split-Path $File -Leaf) $Upgrade"
+function Install-WingetPackage {{
+    param([string] $File = $PackagesFile, [switch] $Upgrade, [string[]] $Only, [string[]] $Except)
+    $name = Split-Path $File -Leaf
+    Write-Output "import $name $Upgrade only=$($Only -join ',') except=$($Except -join ',')"
 }}
+function Sync-SessionPath {{ }}
 $Upgrade = {upgrade}
 $steps = Get-InstallStep {flags}
 $steps.Title
@@ -285,38 +324,82 @@ foreach ($step in $steps | Where-Object Title -Like '*winget*') {{ & $step.Actio
     [("", False, False), ("-Cloud", False, True), ("-Upgrade -Cloud", True, True)],
     ids=["install", "cloud", "upgrade-cloud"],
 )
-def test_install_ps1_adds_cloud_step_only_with_flag(home, flags, upgrade, cloud):
+def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, upgrade, cloud):
     script = INSTALL_STEP_SCRIPT.format(
         install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false"
     )
     result = run_pwsh(script, home)
     verb = "Install and upgrade" if upgrade else "Install missing"
-    titles = [f"{verb} winget packages (packages\\winget-packages.json)"]
-    imports = [f"import winget-packages.json {upgrade}"]
+    toolchain = ",".join(TOOLCHAIN_IDS)
+    titles = [
+        f"{verb} Go and uv (packages\\winget-packages.json)",
+        "Set up Python, then start building the Go tools in the background (install.py -t)",
+        f"{verb} the other winget packages (packages\\winget-packages.json)",
+    ]
+    imports = [
+        f"import winget-packages.json {upgrade} only={toolchain} except=",
+        f"import winget-packages.json {upgrade} only= except={toolchain}",
+    ]
     if cloud:
         titles.append(f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)")
-        imports.append(f"import winget-cloud-packages.json {upgrade}")
+        imports.append(f"import winget-cloud-packages.json {upgrade} only= except=")
     assert result.stdout.splitlines() == [
         *titles,
         "Reload PATH from the registry",
         "Install PowerShell modules (PSScriptAnalyzer, PSFzf)",
-        "Set up Python, then run install.py (dotfiles, fonts, git repos, Go tools)",
+        "Run install.py (dotfiles, fonts, git repos)",
+        "Wait for the Go tools build",
         *imports,
     ], result.stderr
 
 
+# Start-Process is replaced by a stub that writes the build's output to its log files and returns
+# a process that has already exited with the given code
+GO_TOOLS_SCRIPT = """
+. '{install}'
+function Invoke-Native($Command, $Arguments) {{ Write-Host "$Command $Arguments" }}
+function Start-Process {{
+    param($FilePath, $ArgumentList, $WorkingDirectory, [switch] $NoNewWindow, [switch] $PassThru,
+        $RedirectStandardOutput, $RedirectStandardError)
+    Write-Host "start $FilePath $ArgumentList in $(Split-Path $WorkingDirectory -Leaf)"
+    Set-Content $RedirectStandardOutput 'go tools output'
+    Set-Content $RedirectStandardError 'go tools error'
+    $process = [pscustomobject]@{{ Handle = 1; Id = 1; HasExited = $true; ExitCode = {code} }}
+    $process | Add-Member ScriptMethod WaitForExit {{ }}
+    $process
+}}
+& {{
+    Install-GoTool {flag}
+    Invoke-InstallPy {flag}
+    Wait-GoTool
+}} 6>&1
+"""
+
+
 @pytest.mark.parametrize(("flag", "suffix"), [("", ""), ("-Upgrade", " --upgrade")])
-def test_install_ps1_passes_upgrade_to_install_py(home, flag, suffix):
-    script = (
-        f". '{INSTALL_PS1}'\n"
-        'function Invoke-Native($Command, $Arguments) { Write-Output "$Command $Arguments" }\n'
-        f"Install-Python {flag}"
-    )
+def test_install_ps1_builds_go_tools_in_the_background(home, flag, suffix):
+    script = GO_TOOLS_SCRIPT.format(install=INSTALL_PS1, flag=flag, code=0)
     result = run_pwsh(script, home)
+    build = f"run --locked --no-dev install.py -t -y{suffix}"
+    # the build's output waits for Wait-GoTool, after install.py's other actions
     assert result.stdout.splitlines() == [
         "uv python install --default",
-        f"uv run --locked --no-dev install.py -a -y{suffix}",
+        "uv sync --locked --no-dev --inexact",
+        f"> uv {build} (in the background)",
+        f"start uv {build} in {ROOT.name}",
+        "Building the Go tools in the background; their output follows once they are done",
+        f"uv run --locked --no-dev install.py -d -f -g -y{suffix}",
+        "go tools output",
+        "go tools error",
     ], result.stderr
+
+
+def test_install_ps1_wait_go_tool_fails_after_printing_the_output(home):
+    script = GO_TOOLS_SCRIPT.format(install=INSTALL_PS1, flag="", code=3)
+    result = run_pwsh(script, home)
+    assert result.returncode != 0
+    assert result.stdout.splitlines()[-2:] == ["go tools output", "go tools error"]
+    assert "failed with exit code 3" in result.stderr
 
 
 STEPS_SCRIPT = """

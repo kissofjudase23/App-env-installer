@@ -306,19 +306,21 @@ def test_parse_args_rejects_unknown_argument(home):
 
 # Stubs replace downloads and sudo; PATH holds only the coreutils the checks need.
 # fzf, delta (say, apt's) and nvim exist as stub functions; eza, delta and starship count as
-# installed only when RELEASE_BIN_DIR has them.
+# installed only when RELEASE_BIN_DIR has them. The latest release of every tool is v9.9.9.
 RELEASE_TOOLS_SCRIPT = """
 source "$1"
 PATH="$2"
 FZF_VERSION="$3"
 RELEASE_BIN_DIR="$4"
-shift 4
+NVIM_ROOT="$5"
+shift 5
 WORK_DIR=/nonexistent
 ubuntu_arch() { echo x; }
 mktemp() { echo "${WORK_DIR}"; }
 sudo() { :; }
 install_github_binary() { echo "install $3"; }
 github_release_asset() { RELEASE_TAG=v9.9.9; }
+github_latest_tag() { echo v9.9.9; }
 fzf() { echo "${FZF_VERSION} (stub)"; }
 delta() { :; }
 nvim() { echo "NVIM v0.12.1"; }
@@ -327,6 +329,15 @@ install_release_tools_for_ubuntu
 install_neovim_for_ubuntu
 """
 KEEP = "found, skip install (--upgrade to update)"
+LATEST = "is the latest release, skip"
+# What each tool's --version prints for v9.9.9 (eza puts its version on the second line)
+VERSION_OUTPUT = {
+    "fzf": "9.9.9 (abc1234)",
+    "eza": "eza - A modern, maintained replacement for ls\nv9.9.9 [+git]",
+    "delta": "delta 9.9.9",
+    "starship": "starship 9.9.9\ntag:v9.9.9\nrust_version:rustc 1.90.0",
+    "nvim": "NVIM v9.9.9\nBuild type: Release",
+}
 
 
 @pytest.fixture
@@ -379,25 +390,55 @@ def coreutils_path(tmp_path: Path) -> str:
         ),
         (
             "0.65.2",
-            ["delta"],
+            ["delta:0.18.2"],
             ["--upgrade"],
             [
                 "install fzf",
                 "install eza",
                 "install delta",
                 "install starship",
-                "Installing Neovim v9.9.9 to /opt/nvim...",
+                "Installing Neovim v9.9.9 to {nvim_root}...",
+            ],
+        ),
+        (
+            "9.9.9",
+            ["fzf", "eza", "delta", "starship", "nvim"],
+            ["--upgrade"],
+            [
+                f"fzf 9.9.9 {LATEST}",
+                f"eza 9.9.9 {LATEST}",
+                f"delta 9.9.9 {LATEST}",
+                f"starship 9.9.9 {LATEST}",
+                f"nvim 9.9.9 {LATEST}",
+            ],
+        ),
+        (
+            "9.9.8",
+            ["fzf:9.9.8", "eza:v9.9.10", "delta", "starship", "nvim:v0.12.1"],
+            ["--upgrade"],
+            [
+                "install fzf",
+                "install eza",
+                f"delta 9.9.9 {LATEST}",
+                f"starship 9.9.9 {LATEST}",
+                "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
     ],
-    ids=["keep", "other-delta-on-path", "fzf-too-old", "upgrade"],
+    ids=["keep", "other-delta-on-path", "fzf-too-old", "upgrade", "upgrade-latest", "upgrade-some"],
 )
 def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours, args, expected):
+    """ours: release binaries we installed, as name or name:version (default: the latest)."""
     release_bin = tmp_path / "release-bin"
+    nvim_root = tmp_path / "nvim"
+    (nvim_root / "bin").mkdir(parents=True)
     release_bin.mkdir()
     for tool in ours:
-        (release_bin / tool).write_text("")
-        (release_bin / tool).chmod(0o755)
+        name, _, version = tool.partition(":")
+        output = VERSION_OUTPUT[name].replace("9.9.9", version.removeprefix("v") or "9.9.9", 1)
+        path = (nvim_root / "bin" if name == "nvim" else release_bin) / name
+        path.write_text(f"#!/bin/sh\nprintf '%b\\n' '{output}'\n")
+        path.chmod(0o755)
     result = run_shell(
         "bash",
         RELEASE_TOOLS_SCRIPT,
@@ -406,61 +447,148 @@ def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours
         coreutils_path,
         fzf_version,
         str(release_bin),
+        str(nvim_root),
         *args,
     )
-    assert result.stdout.splitlines() == expected, result.stderr
+    lines = [line.format(nvim_root=nvim_root) for line in expected]
+    assert result.stdout.splitlines() == lines, result.stderr
+
+
+# uv is a stub executable that echoes its arguments; the Go tools build (install.py -t) fails
+# with GO_TOOLS_FAIL set and keeps running with GO_TOOLS_SLEEP set
+GO_TOOLS_SCRIPT = """
+source "$1"
+PATH="$2:${PATH}"
+shift 2
+WORK_DIR="$(mktemp -d)"
+parse_args "$@"
+"""
+UV_STUB = """#!/bin/sh
+echo "uv $*"
+case "$*" in
+    *" -t "*)
+        [ -n "${GO_TOOLS_SLEEP:-}" ] && exec sleep 30
+        [ -n "${GO_TOOLS_FAIL:-}" ] && { echo "go install broke" >&2; exit 3; }
+        ;;
+esac
+exit 0
+"""
+STARTED = "Building the Go tools in the background; their output follows once they are done"
+
+
+@pytest.fixture
+def uv_stub(tmp_path: Path) -> str:
+    bin_dir = tmp_path / "uv-bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").write_text(UV_STUB)
+    (bin_dir / "uv").chmod(0o755)
+    return str(bin_dir)
 
 
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
-def test_setup_python_passes_upgrade(home, args, flag):
-    script = 'source "$1"; shift; uv() { echo "uv $*"; }; parse_args "$@"; setup_python'
-    result = run_shell("bash", script, home, str(INSTALL_SH), *args)
+def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
+    script = GO_TOOLS_SCRIPT + "start_go_tools\nrun_install_py\nwait_go_tools\n"
+    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, *args)
+    # the build's output waits for wait_go_tools, after install.py's other actions
     assert result.stdout.splitlines() == [
         "uv python install --default",
-        f"uv run --locked --no-dev install.py -a -y{flag}",
+        "uv sync --locked --no-dev --inexact",
+        STARTED,
+        f"uv run --locked --no-dev install.py -d -f -g -y{flag}",
+        f"uv run --locked --no-dev install.py -t -y{flag}",
     ], result.stderr
 
 
+def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
+    script = GO_TOOLS_SCRIPT + 'run_steps "start_go_tools|Start" "wait_go_tools|Wait"\n'
+    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, env={"GO_TOOLS_FAIL": "1"})
+    assert result.returncode != 0
+    # the failure shows up in the wait step, with the build's own output
+    assert result.stdout.splitlines()[-2:] == [
+        "uv run --locked --no-dev install.py -t -y",
+        "go install broke",
+    ]
+    assert "Error: step [2/2] Wait failed" in result.stderr
+    assert "[1/2] Start failed" not in result.stderr
+
+
+def test_stop_go_tools_ends_a_running_build(home, uv_stub):
+    script = (
+        GO_TOOLS_SCRIPT
+        + """
+start_go_tools > /dev/null
+pid="${GO_TOOLS_PID}"
+stop_go_tools
+status=0
+wait "${pid}" || status=$?
+echo "status=${status}"
+GO_TOOLS_PID=""
+stop_go_tools
+"""
+    )
+    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, env={"GO_TOOLS_SLEEP": "1"})
+    # 128 + SIGTERM; a second call, after the build is done, does nothing
+    assert result.stdout.splitlines() == ["status=143"], result.stderr
+
+
+# brew prints its arguments and saves the Brewfile it reads from stdin to ~/Brewfile.<n>
 DARWIN_PKGS_SCRIPT = """
 source "$1"
+cd "$(dirname "$1")"
 step="$2"
 shift 2
 load_brew_env() { :; }
-brew() { echo "brew $*"; }
+calls=0
+brew() {
+    echo "brew $*"
+    if [[ "$*" == *--file=-* ]]; then
+        calls=$((calls + 1))
+        cat > "${HOME}/Brewfile.${calls}"
+    fi
+}
 parse_args "$@"
 "${step}"
 """
+BREWFILE = (ROOT / "packages/Brewfile").read_text()
+BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
 
 
 @pytest.mark.parametrize(
-    ("step", "args", "expected"),
+    ("args", "expected", "brewfile"),
     [
+        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE),
+        (["--upgrade"], ["brew bundle install --upgrade --file=-"], BREWFILE),
+        (["--cloud"], ["brew bundle install --no-upgrade --file=-"], BREWFILE + BREWFILE_CLOUD),
         (
-            "install_pkgs_for_darwin",
-            [],
-            ["brew bundle install --no-upgrade --file=packages/Brewfile"],
-        ),
-        (
-            "install_pkgs_for_darwin",
-            ["--upgrade"],
-            ["brew update", "brew bundle install --upgrade --file=packages/Brewfile"],
-        ),
-        (
-            "install_cloud_pkgs_for_darwin",
-            [],
-            ["brew bundle install --no-upgrade --file=packages/Brewfile.cloud"],
-        ),
-        (
-            "install_cloud_pkgs_for_darwin",
-            ["--upgrade"],
-            ["brew bundle install --upgrade --file=packages/Brewfile.cloud"],
+            ["--upgrade", "--cloud"],
+            ["brew bundle install --upgrade --file=-"],
+            BREWFILE + BREWFILE_CLOUD,
         ),
     ],
     ids=["install", "upgrade", "cloud-install", "cloud-upgrade"],
 )
-def test_install_pkgs_for_darwin_upgrades_only_with_flag(home, step, args, expected):
-    result = run_shell("bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), step, *args)
+def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
+    result = run_shell(
+        "bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), "install_pkgs_for_darwin", *args
+    )
     assert result.stdout.splitlines() == expected, result.stderr
+    assert (home / "Brewfile.1").read_text() == brewfile
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], ["brew bundle install --no-upgrade --file=-"]),
+        (["--upgrade"], ["brew update", "brew bundle install --upgrade --file=-"]),
+    ],
+    ids=["install", "upgrade"],
+)
+def test_install_brew_go_uv_for_darwin_takes_them_from_the_brewfile(home, args, expected):
+    result = run_shell(
+        "bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), "install_brew_go_uv_for_darwin", *args
+    )
+    assert result.stdout.splitlines() == expected, result.stderr
+    assert (home / "Brewfile.1").read_text() == 'brew "go"\nbrew "uv"\n'
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it
@@ -652,16 +780,18 @@ UBUNTU_STEPS = [
     "install_pkgs_for_ubuntu",
     "link_debian_renamed_tools",
     "install_go_for_ubuntu",
+    "start_go_tools",
     "install_release_tools_for_ubuntu",
     "install_neovim_for_ubuntu",
 ]
+DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs_for_darwin"]
 
 
 @pytest.mark.parametrize(
     ("os_name", "args", "os_steps"),
     [
-        ("Darwin", [], ["install_pkgs_for_darwin"]),
-        ("Darwin", ["--cloud"], ["install_pkgs_for_darwin", "install_cloud_pkgs_for_darwin"]),
+        ("Darwin", [], DARWIN_STEPS),
+        ("Darwin", ["--cloud"], DARWIN_STEPS),
         ("Linux", ["--upgrade"], UBUNTU_STEPS),
         (
             "Linux",
@@ -675,7 +805,8 @@ def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_step
     result = run_shell("bash", PLAN_STEPS_SCRIPT, home, str(INSTALL_SH), os_name, *args)
     assert result.stdout.splitlines() == [
         *os_steps,
-        "setup_python",
+        "run_install_py",
+        "wait_go_tools",
         "change_default_shell_to_zsh",
     ], result.stderr
 

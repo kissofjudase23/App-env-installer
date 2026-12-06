@@ -16,6 +16,9 @@ CLOUD=0
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error
 CURRENT_STEP=""
+# The background Go tools build (start_go_tools) and its output
+GO_TOOLS_PID=""
+GO_TOOLS_LOG=""
 
 # Bold cyan on a terminal; plain when piped (CI logs) or NO_COLOR is set
 function heading() {
@@ -309,6 +312,27 @@ function github_release_asset() {
     RELEASE_TAG="$(jq -r '.tag_name' <<< "${release}")"
 }
 
+function github_latest_tag() {
+    github_api "repos/$1/releases/latest" | jq -r '.tag_name'
+}
+
+# Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,
+# going by the first x.y.z its --version prints, so --upgrade need not download it again
+function release_is_latest() {
+    local repo="$1" binary="$2" tag output
+    [[ -x "${binary}" ]] || return 1
+    tag="$(github_latest_tag "${repo}")" || return 1
+    output="$("${binary}" --version 2> /dev/null)" || return 1
+    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ && "${BASH_REMATCH[0]}" == "${tag#v}" ]] || return 1
+    echo "${binary##*/} ${BASH_REMATCH[0]} is the latest release, skip"
+}
+
+# Succeeds (and says so) when release binary $2 of GitHub repo $1 is installed and should stay:
+# always without --upgrade, and with it while it is the latest release
+function keep_release() {
+    [[ -x "$2" ]] && { keep_installed "${2##*/}" || release_is_latest "$1" "$2"; }
+}
+
 # Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2
 function install_github_binary() {
     local repo="$1" pattern="$2" binary="$3" tmp_dir
@@ -360,22 +384,23 @@ function install_release_tools_for_ubuntu() {
 
     # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
-    if ! version_at_least "${FZF_MIN_VERSION}" "${current}" || ! keep_installed "fzf ${current}"; then
+    if ! { version_at_least "${FZF_MIN_VERSION}" "${current}" && keep_installed "fzf ${current}"; } &&
+        ! release_is_latest junegunn/fzf "${RELEASE_BIN_DIR}/fzf"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf
     fi
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if [[ ! -x "${RELEASE_BIN_DIR}/eza" ]] || ! keep_installed eza; then
+    if ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
         install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
     fi
 
-    if [[ ! -x "${RELEASE_BIN_DIR}/delta" ]] || ! keep_installed delta; then
+    if ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
         install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
     fi
 
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if [[ ! -x "${RELEASE_BIN_DIR}/starship" ]] || ! keep_installed starship; then
+    if ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
         install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
     fi
 }
@@ -386,6 +411,9 @@ function install_neovim_for_ubuntu() {
     current="$(command -v nvim &> /dev/null && nvim --version | head -n1 || echo 0)"
     current="${current#NVIM v}"
     if version_at_least "${NVIM_MIN_VERSION}" "${current}" && keep_installed "Neovim ${current}"; then
+        return
+    fi
+    if release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
         return
     fi
 
@@ -443,7 +471,7 @@ function load_brew_env() {
     done
 }
 
-function install_pkgs_for_darwin() {
+function install_brew_go_uv_for_darwin() {
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
@@ -455,15 +483,22 @@ function install_pkgs_for_darwin() {
     if ((UPGRADE == 1)); then
         brew update
     fi
-    brew_bundle packages/Brewfile
+    # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
+    # the later brew bundle from replacing it during that build
+    grep -E '^brew "(go|uv)"$' packages/Brewfile | brew_bundle -
 }
 
-function install_cloud_pkgs_for_darwin() {
-    brew_bundle packages/Brewfile.cloud
+function install_pkgs_for_darwin() {
+    # One brew bundle installs everything in one batch, so the cloud casks download alongside
+    local brewfiles=(packages/Brewfile)
+    if ((CLOUD == 1)); then
+        brewfiles+=(packages/Brewfile.cloud)
+    fi
+    cat "${brewfiles[@]}" | brew_bundle -
 }
 
-# brew bundle Brewfile $1. Without --upgrade only install what is missing, like winget import
-# --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
+# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
+# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
         brew bundle install --upgrade --file="$1"
@@ -472,35 +507,74 @@ function brew_bundle() {
     fi
 }
 
-function setup_python() {
+# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
+# while later steps install packages; wait_go_tools prints its output
+function start_go_tools() {
     # No argument: uv reads the version from .python-version
     uv python install --default
-    local args=(-a -y)
+    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
+    uv sync --locked --no-dev --inexact
+    local args=(-t -y)
     if ((UPGRADE == 1)); then
         args+=(--upgrade)
     fi
-    # Runtime deps only; the first make lint/test/check adds the dev group (uv run syncs it)
+    GO_TOOLS_LOG="${WORK_DIR}/go-tools.log"
+    uv run --locked --no-dev install.py "${args[@]}" < /dev/null > "${GO_TOOLS_LOG}" 2>&1 &
+    GO_TOOLS_PID=$!
+    echo "Building the Go tools in the background; their output follows once they are done"
+}
+
+function run_install_py() {
+    local args=(-d -f -g -y)
+    if ((UPGRADE == 1)); then
+        args+=(--upgrade)
+    fi
     uv run --locked --no-dev install.py "${args[@]}"
+}
+
+function wait_go_tools() {
+    local status=0
+    wait "${GO_TOOLS_PID}" || status=$?
+    GO_TOOLS_PID=""
+    cat "${GO_TOOLS_LOG}"
+    return "${status}"
+}
+
+# A failed step or Ctrl-C (which background jobs ignore) ends install.sh before wait_go_tools;
+# stop the build with it (go commands already running finish on their own)
+function stop_go_tools() {
+    if [[ -n "${GO_TOOLS_PID}" ]]; then
+        kill "${GO_TOOLS_PID}" 2> /dev/null || true
+    fi
 }
 
 # Every step goes in STEPS, so the plan printed up front matches what runs
 function plan_steps() {
-    local missing="Install missing" latest="Install"
+    local missing="Install missing" latest="Install" go_tools
     if ((UPGRADE == 1)); then
         missing="Install and upgrade" latest="Install the latest"
     fi
+    # Steps from here to wait_go_tools run while the Go tools compile
+    go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
     case "${DETECTED_OS}" in
         Darwin)
-            STEPS=("install_pkgs_for_darwin|${missing} Homebrew packages (packages/Brewfile)")
+            local listed="packages/Brewfile"
             if ((CLOUD == 1)); then
-                STEPS+=("install_cloud_pkgs_for_darwin|${missing} cloud CLIs (packages/Brewfile.cloud)")
+                listed+=" + Brewfile.cloud"
             fi
+            STEPS=(
+                "install_brew_go_uv_for_darwin|${missing} Homebrew, Go and uv"
+                "start_go_tools|${go_tools}"
+                "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
+            )
             ;;
         Linux)
             STEPS=(
                 "install_pkgs_for_ubuntu|${missing} apt packages and uv"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
+                "start_go_tools|${go_tools}"
                 "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
@@ -513,7 +587,8 @@ function plan_steps() {
             ;;
     esac
     STEPS+=(
-        "setup_python|Set up Python, then run install.py (dotfiles, fonts, git repos, Go tools)"
+        "run_install_py|Run install.py (dotfiles, fonts, git repos)"
+        "wait_go_tools|Wait for the Go tools build"
         "change_default_shell_to_zsh|Make zsh the default shell"
     )
 }
@@ -522,7 +597,7 @@ function main() {
     parse_args "$@"
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
-    trap 'rm -rf "${WORK_DIR}"' EXIT
+    trap 'stop_go_tools; rm -rf "${WORK_DIR}"' EXIT
 
     detect_os
     plan_steps
