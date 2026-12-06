@@ -306,19 +306,21 @@ def test_parse_args_rejects_unknown_argument(home):
 
 # Stubs replace downloads and sudo; PATH holds only the coreutils the checks need.
 # fzf, delta (say, apt's) and nvim exist as stub functions; eza, delta and starship count as
-# installed only when RELEASE_BIN_DIR has them.
+# installed only when RELEASE_BIN_DIR has them. The latest release of every tool is v9.9.9.
 RELEASE_TOOLS_SCRIPT = """
 source "$1"
 PATH="$2"
 FZF_VERSION="$3"
 RELEASE_BIN_DIR="$4"
-shift 4
+NVIM_ROOT="$5"
+shift 5
 WORK_DIR=/nonexistent
 ubuntu_arch() { echo x; }
 mktemp() { echo "${WORK_DIR}"; }
 sudo() { :; }
 install_github_binary() { echo "install $3"; }
 github_release_asset() { RELEASE_TAG=v9.9.9; }
+github_latest_tag() { echo v9.9.9; }
 fzf() { echo "${FZF_VERSION} (stub)"; }
 delta() { :; }
 nvim() { echo "NVIM v0.12.1"; }
@@ -327,6 +329,15 @@ install_release_tools_for_ubuntu
 install_neovim_for_ubuntu
 """
 KEEP = "found, skip install (--upgrade to update)"
+LATEST = "is the latest release, skip"
+# What each tool's --version prints for v9.9.9 (eza puts its version on the second line)
+VERSION_OUTPUT = {
+    "fzf": "9.9.9 (abc1234)",
+    "eza": "eza - A modern, maintained replacement for ls\nv9.9.9 [+git]",
+    "delta": "delta 9.9.9",
+    "starship": "starship 9.9.9\ntag:v9.9.9\nrust_version:rustc 1.90.0",
+    "nvim": "NVIM v9.9.9\nBuild type: Release",
+}
 
 
 @pytest.fixture
@@ -379,25 +390,55 @@ def coreutils_path(tmp_path: Path) -> str:
         ),
         (
             "0.65.2",
-            ["delta"],
+            ["delta:0.18.2"],
             ["--upgrade"],
             [
                 "install fzf",
                 "install eza",
                 "install delta",
                 "install starship",
-                "Installing Neovim v9.9.9 to /opt/nvim...",
+                "Installing Neovim v9.9.9 to {nvim_root}...",
+            ],
+        ),
+        (
+            "9.9.9",
+            ["fzf", "eza", "delta", "starship", "nvim"],
+            ["--upgrade"],
+            [
+                f"fzf 9.9.9 {LATEST}",
+                f"eza 9.9.9 {LATEST}",
+                f"delta 9.9.9 {LATEST}",
+                f"starship 9.9.9 {LATEST}",
+                f"nvim 9.9.9 {LATEST}",
+            ],
+        ),
+        (
+            "9.9.8",
+            ["fzf:9.9.8", "eza:v9.9.10", "delta", "starship", "nvim:v0.12.1"],
+            ["--upgrade"],
+            [
+                "install fzf",
+                "install eza",
+                f"delta 9.9.9 {LATEST}",
+                f"starship 9.9.9 {LATEST}",
+                "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
     ],
-    ids=["keep", "other-delta-on-path", "fzf-too-old", "upgrade"],
+    ids=["keep", "other-delta-on-path", "fzf-too-old", "upgrade", "upgrade-latest", "upgrade-some"],
 )
 def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours, args, expected):
+    """ours: release binaries we installed, as name or name:version (default: the latest)."""
     release_bin = tmp_path / "release-bin"
+    nvim_root = tmp_path / "nvim"
+    (nvim_root / "bin").mkdir(parents=True)
     release_bin.mkdir()
     for tool in ours:
-        (release_bin / tool).write_text("")
-        (release_bin / tool).chmod(0o755)
+        name, _, version = tool.partition(":")
+        output = VERSION_OUTPUT[name].replace("9.9.9", version.removeprefix("v") or "9.9.9", 1)
+        path = (nvim_root / "bin" if name == "nvim" else release_bin) / name
+        path.write_text(f"#!/bin/sh\nprintf '%b\\n' '{output}'\n")
+        path.chmod(0o755)
     result = run_shell(
         "bash",
         RELEASE_TOOLS_SCRIPT,
@@ -406,9 +447,11 @@ def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours
         coreutils_path,
         fzf_version,
         str(release_bin),
+        str(nvim_root),
         *args,
     )
-    assert result.stdout.splitlines() == expected, result.stderr
+    lines = [line.format(nvim_root=nvim_root) for line in expected]
+    assert result.stdout.splitlines() == lines, result.stderr
 
 
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])

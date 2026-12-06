@@ -309,6 +309,27 @@ function github_release_asset() {
     RELEASE_TAG="$(jq -r '.tag_name' <<< "${release}")"
 }
 
+function github_latest_tag() {
+    github_api "repos/$1/releases/latest" | jq -r '.tag_name'
+}
+
+# Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,
+# going by the first x.y.z its --version prints, so --upgrade need not download it again
+function release_is_latest() {
+    local repo="$1" binary="$2" tag output
+    [[ -x "${binary}" ]] || return 1
+    tag="$(github_latest_tag "${repo}")" || return 1
+    output="$("${binary}" --version 2> /dev/null)" || return 1
+    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ && "${BASH_REMATCH[0]}" == "${tag#v}" ]] || return 1
+    echo "${binary##*/} ${BASH_REMATCH[0]} is the latest release, skip"
+}
+
+# Succeeds (and says so) when release binary $2 of GitHub repo $1 is installed and should stay:
+# always without --upgrade, and with it while it is the latest release
+function keep_release() {
+    [[ -x "$2" ]] && { keep_installed "${2##*/}" || release_is_latest "$1" "$2"; }
+}
+
 # Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2
 function install_github_binary() {
     local repo="$1" pattern="$2" binary="$3" tmp_dir
@@ -360,22 +381,23 @@ function install_release_tools_for_ubuntu() {
 
     # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
-    if ! version_at_least "${FZF_MIN_VERSION}" "${current}" || ! keep_installed "fzf ${current}"; then
+    if ! { version_at_least "${FZF_MIN_VERSION}" "${current}" && keep_installed "fzf ${current}"; } &&
+        ! release_is_latest junegunn/fzf "${RELEASE_BIN_DIR}/fzf"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf
     fi
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if [[ ! -x "${RELEASE_BIN_DIR}/eza" ]] || ! keep_installed eza; then
+    if ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
         install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
     fi
 
-    if [[ ! -x "${RELEASE_BIN_DIR}/delta" ]] || ! keep_installed delta; then
+    if ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
         install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
     fi
 
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if [[ ! -x "${RELEASE_BIN_DIR}/starship" ]] || ! keep_installed starship; then
+    if ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
         install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
     fi
 }
@@ -386,6 +408,9 @@ function install_neovim_for_ubuntu() {
     current="$(command -v nvim &> /dev/null && nvim --version | head -n1 || echo 0)"
     current="${current#NVIM v}"
     if version_at_least "${NVIM_MIN_VERSION}" "${current}" && keep_installed "Neovim ${current}"; then
+        return
+    fi
+    if release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
         return
     fi
 
