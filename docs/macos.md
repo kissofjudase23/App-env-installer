@@ -20,9 +20,10 @@ bash install.sh --help
 Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
-1. Install Homebrew (if missing) and run `brew bundle` with the [Brewfile](../packages/Brewfile) (includes Nerd Fonts).
-2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`), then `uv run --locked --no-dev install.py -a -y` ([what it does](../README.md#how-it-works); only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
-3. Add Homebrew's `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), also when it is the system `/bin/zsh`.
+1. Install Homebrew (if missing), then Go and uv from the [Brewfile](../packages/Brewfile).
+2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`) and start building the Go tools in the background (`uv run --locked --no-dev install.py -t -y`; only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
+3. Meanwhile, run `brew bundle` with the rest of the Brewfile (includes Nerd Fonts), then `install.py -d -f -g -y` ([what it does](../README.md#how-it-works)), and wait for the Go tools.
+4. Add Homebrew's `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), also when it is the system `/bin/zsh`.
 
 Both stages are idempotent and can be re-run safely. See [configuration.md](configuration.md) for what gets linked and how to run `install.py` by hand.
 

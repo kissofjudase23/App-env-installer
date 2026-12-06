@@ -16,6 +16,9 @@ CLOUD=0
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error
 CURRENT_STEP=""
+# The background Go tools build (start_go_tools) and its output
+GO_TOOLS_PID=""
+GO_TOOLS_LOG=""
 
 # Bold cyan on a terminal; plain when piped (CI logs) or NO_COLOR is set
 function heading() {
@@ -468,7 +471,7 @@ function load_brew_env() {
     done
 }
 
-function install_pkgs_for_darwin() {
+function install_brew_go_uv_for_darwin() {
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
@@ -480,6 +483,12 @@ function install_pkgs_for_darwin() {
     if ((UPGRADE == 1)); then
         brew update
     fi
+    # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
+    # the later brew bundle from replacing it during that build
+    grep -E '^brew "(go|uv)"$' packages/Brewfile | brew_bundle -
+}
+
+function install_pkgs_for_darwin() {
     # One brew bundle installs everything in one batch, so the cloud casks download alongside
     local brewfiles=(packages/Brewfile)
     if ((CLOUD == 1)); then
@@ -498,36 +507,74 @@ function brew_bundle() {
     fi
 }
 
-function setup_python() {
+# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
+# while later steps install packages; wait_go_tools prints its output
+function start_go_tools() {
     # No argument: uv reads the version from .python-version
     uv python install --default
-    local args=(-a -y)
+    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
+    uv sync --locked --no-dev --inexact
+    local args=(-t -y)
     if ((UPGRADE == 1)); then
         args+=(--upgrade)
     fi
-    # Runtime deps only; the first make lint/test/check adds the dev group (uv run syncs it)
+    GO_TOOLS_LOG="${WORK_DIR}/go-tools.log"
+    uv run --locked --no-dev install.py "${args[@]}" < /dev/null > "${GO_TOOLS_LOG}" 2>&1 &
+    GO_TOOLS_PID=$!
+    echo "Building the Go tools in the background; their output follows once they are done"
+}
+
+function run_install_py() {
+    local args=(-d -f -g -y)
+    if ((UPGRADE == 1)); then
+        args+=(--upgrade)
+    fi
     uv run --locked --no-dev install.py "${args[@]}"
+}
+
+function wait_go_tools() {
+    local status=0
+    wait "${GO_TOOLS_PID}" || status=$?
+    GO_TOOLS_PID=""
+    cat "${GO_TOOLS_LOG}"
+    return "${status}"
+}
+
+# A failed step or Ctrl-C (which background jobs ignore) ends install.sh before wait_go_tools;
+# stop the build with it (go commands already running finish on their own)
+function stop_go_tools() {
+    if [[ -n "${GO_TOOLS_PID}" ]]; then
+        kill "${GO_TOOLS_PID}" 2> /dev/null || true
+    fi
 }
 
 # Every step goes in STEPS, so the plan printed up front matches what runs
 function plan_steps() {
-    local missing="Install missing" latest="Install"
+    local missing="Install missing" latest="Install" go_tools
     if ((UPGRADE == 1)); then
         missing="Install and upgrade" latest="Install the latest"
     fi
+    # Steps from here to wait_go_tools run while the Go tools compile
+    go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
     case "${DETECTED_OS}" in
         Darwin)
             local listed="packages/Brewfile"
             if ((CLOUD == 1)); then
                 listed+=" + Brewfile.cloud"
             fi
-            STEPS=("install_pkgs_for_darwin|${missing} Homebrew packages (${listed})")
+            STEPS=(
+                "install_brew_go_uv_for_darwin|${missing} Homebrew, Go and uv"
+                "start_go_tools|${go_tools}"
+                "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
+            )
             ;;
         Linux)
             STEPS=(
                 "install_pkgs_for_ubuntu|${missing} apt packages and uv"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
+                "start_go_tools|${go_tools}"
                 "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
@@ -540,7 +587,8 @@ function plan_steps() {
             ;;
     esac
     STEPS+=(
-        "setup_python|Set up Python, then run install.py (dotfiles, fonts, git repos, Go tools)"
+        "run_install_py|Run install.py (dotfiles, fonts, git repos)"
+        "wait_go_tools|Wait for the Go tools build"
         "change_default_shell_to_zsh|Make zsh the default shell"
     )
 }
@@ -549,7 +597,7 @@ function main() {
     parse_args "$@"
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
-    trap 'rm -rf "${WORK_DIR}"' EXIT
+    trap 'stop_go_tools; rm -rf "${WORK_DIR}"' EXIT
 
     detect_os
     plan_steps

@@ -15,6 +15,10 @@ $ErrorActionPreference = 'Stop'
 
 $PackagesFile = Join-Path $PSScriptRoot 'packages\winget-packages.json'
 $CloudPackagesFile = Join-Path $PSScriptRoot 'packages\winget-cloud-packages.json'
+# Installed before the other packages, so the Go tools build while those install
+$GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')
+# The background Go tools build (Install-GoTool): its process and log file prefix
+$GoToolBuild = $null
 
 function Show-Usage {
     @'
@@ -106,32 +110,29 @@ function Get-WingetUpgradeSkip {
     $skip
 }
 
-# winget import of the packages in $File, or of those whose ID is (-Only) or is not (-Except) in
-# $Ids; imports nothing when none are selected
+# winget import of the packages in $File whose ID is in $Ids; imports nothing when $Ids is empty
 function Invoke-WingetImport {
     param(
         [Parameter(Mandatory)] [string] $File,
         [string[]] $Ids = @(),
-        [switch] $Only,
-        [switch] $Except,
         [switch] $NoUpgrade
     )
+    if ($Ids.Count -eq 0) { return }
     $importArgs = @('--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
     if ($NoUpgrade) { $importArgs += '--no-upgrade' }
-    if (-not ($Only -or $Except)) {
-        Invoke-Native winget (@('import', '--import-file', $File) + $importArgs)
-        return
-    }
 
     $config = Get-Content $File -Raw | ConvertFrom-Json
     $count = 0
+    $total = 0
     foreach ($source in $config.Sources) {
-        $source.Packages = @($source.Packages | Where-Object {
-                ($Ids -contains $_.PackageIdentifier) -eq [bool]$Only
-            })
+        $total += @($source.Packages).Count
+        $source.Packages = @($source.Packages | Where-Object { $Ids -contains $_.PackageIdentifier })
         $count += $source.Packages.Count
     }
-    if ($count -eq 0) { return }
+    if ($count -eq $total) {
+        Invoke-Native winget (@('import', '--import-file', $File) + $importArgs)
+        return
+    }
     $subset = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$(Split-Path $File -Leaf)"
     # WriteAllText: UTF-8 without the BOM that 5.1's Set-Content -Encoding UTF8 adds
     [IO.File]::WriteAllText($subset, ($config | ConvertTo-Json -Depth 5))
@@ -142,21 +143,24 @@ function Invoke-WingetImport {
     }
 }
 
+# winget import of the packages in $File: all of them, only the -Only IDs, or all but the -Except IDs
 function Install-WingetPackage {
-    param([string] $File = $PackagesFile, [switch] $Upgrade)
+    param([string] $File = $PackagesFile, [switch] $Upgrade, [string[]] $Only = @(), [string[]] $Except = @())
+    $ids = @(foreach ($source in (Get-Content $File -Raw | ConvertFrom-Json).Sources) {
+            foreach ($package in $source.Packages) { $package.PackageIdentifier }
+        })
+    if ($Only.Count -gt 0) { $ids = @($ids | Where-Object { $Only -contains $_ }) }
+    $ids = @($ids | Where-Object { $Except -notcontains $_ })
     # import exits non-zero if any package fails
     if (-not $Upgrade) {
-        Invoke-WingetImport $File -NoUpgrade
+        Invoke-WingetImport $File -Ids $ids -NoUpgrade
         return
     }
-    # Only this file's packages, so -Cloud does not repeat the skip messages for the main list
-    $ids = foreach ($source in (Get-Content $File -Raw | ConvertFrom-Json).Sources) {
-        foreach ($package in $source.Packages) { $package.PackageIdentifier }
-    }
-    # One pass each: the skipped packages are only installed when missing, the rest also upgraded
+    # Only these packages, so -Cloud does not repeat the skip messages for the main list
     $skip = @(Get-WingetUpgradeSkip -Ids $ids)
-    Invoke-WingetImport $File -Ids $skip -Only -NoUpgrade
-    Invoke-WingetImport $File -Ids $skip -Except
+    # One pass each: the skipped packages are only installed when missing, the rest also upgraded
+    Invoke-WingetImport $File -Ids @($ids | Where-Object { $skip -contains $_ }) -NoUpgrade
+    Invoke-WingetImport $File -Ids @($ids | Where-Object { $skip -notcontains $_ })
 }
 
 # winget installers update the registry PATH, not this session's
@@ -175,14 +179,47 @@ function Install-PwshModule {
     Invoke-Native pwsh @('-NoProfile', '-NonInteractive', '-Command', $script)
 }
 
-function Install-Python {
+# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
+# while later steps install packages; Wait-GoTool prints its output
+function Install-GoTool {
     param([switch] $Upgrade)
     # No version argument: uv reads it from .python-version; --default adds python to ~/.local/bin
     Invoke-Native uv @('python', 'install', '--default')
-    # Runtime deps only; the first make lint/test/check adds the dev group (uv run syncs it)
-    $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-a', '-y')
+    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
+    Invoke-Native uv @('sync', '--locked', '--no-dev', '--inexact')
+    $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-t', '-y')
+    if ($Upgrade) { $installArgs += '--upgrade' }
+    $log = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-go-tools-$PID"
+    Write-Host "> uv $($installArgs -join ' ') (in the background)"
+    $process = Start-Process uv -ArgumentList $installArgs -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru `
+        -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    # Read the handle now: without it, ExitCode stays empty once the process has exited
+    $null = $process.Handle
+    $script:GoToolBuild = @{ Process = $process; Log = $log }
+    Write-Host 'Building the Go tools in the background; their output follows once they are done'
+}
+
+function Invoke-InstallPy {
+    param([switch] $Upgrade)
+    $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-d', '-f', '-g', '-y')
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
+}
+
+function Wait-GoTool {
+    $build = $GoToolBuild
+    $script:GoToolBuild = $null
+    $build.Process.WaitForExit()
+    foreach ($file in "$($build.Log).out", "$($build.Log).err") {
+        if (Test-Path $file) {
+            Get-Content $file | ForEach-Object { Write-Host $_ }
+            Remove-Item $file -ErrorAction SilentlyContinue
+        }
+    }
+    if ($build.Process.ExitCode -ne 0) {
+        throw "the Go tools build (install.py -t) failed with exit code $($build.Process.ExitCode)"
+    }
 }
 
 # Every step goes in this list, so the plan printed up front matches what runs.
@@ -191,10 +228,19 @@ function Get-InstallStep {
     param([switch] $Upgrade, [switch] $Cloud)
     $verb = 'Install missing'
     if ($Upgrade) { $verb = 'Install and upgrade' }
+    # Steps from Install-GoTool to Wait-GoTool run while the Go tools compile
     $steps = @(
         @{
-            Title = "$verb winget packages (packages\winget-packages.json)"
-            Action = { Install-WingetPackage -Upgrade:$Upgrade }
+            Title = "$verb Go and uv (packages\winget-packages.json)"
+            Action = { Install-WingetPackage -Only $GoToolchainIds -Upgrade:$Upgrade; Sync-SessionPath }
+        },
+        @{
+            Title = 'Set up Python, then start building the Go tools in the background (install.py -t)'
+            Action = { Install-GoTool -Upgrade:$Upgrade }
+        },
+        @{
+            Title = "$verb the other winget packages (packages\winget-packages.json)"
+            Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
         }
     )
     if ($Cloud) {
@@ -206,10 +252,8 @@ function Get-InstallStep {
     $steps += @(
         @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
         @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },
-        @{
-            Title = 'Set up Python, then run install.py (dotfiles, fonts, git repos, Go tools)'
-            Action = { Install-Python -Upgrade:$Upgrade }
-        }
+        @{ Title = 'Run install.py (dotfiles, fonts, git repos)'; Action = { Invoke-InstallPy -Upgrade:$Upgrade } },
+        @{ Title = 'Wait for the Go tools build'; Action = { Wait-GoTool } }
     )
     $steps
 }
@@ -230,6 +274,12 @@ function Main {
     try {
         Invoke-Step $steps
     } finally {
+        # A failed step ends Main before Wait-GoTool; stop the build and the go commands it started.
+        # Continue: under Stop, 5.1 turns taskkill's stderr (the build just exited) into an error
+        if ($GoToolBuild -and -not $GoToolBuild.Process.HasExited) {
+            $ErrorActionPreference = 'Continue'
+            & taskkill /PID $GoToolBuild.Process.Id /T /F 2>&1 | Out-Null
+        }
         Pop-Location
     }
     $elapsed = $timer.Elapsed

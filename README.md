@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## How it works
 
-1. **`install.sh`** (macOS/Ubuntu) or **`install.ps1`** (Windows) installs the OS packages from [packages/](packages), including Go (on Ubuntu, `install.sh` bootstraps Go from [go.dev](https://go.dev/dl/) instead), installs Python (version from [.python-version](.python-version)) and dependencies with [`uv`](https://github.com/astral-sh/uv), then runs `install.py`. On macOS/Ubuntu it also switches the default shell to `zsh`.
+1. **`install.sh`** (macOS/Ubuntu) or **`install.ps1`** (Windows) installs the OS packages from [packages/](packages), including Go (on Ubuntu, `install.sh` bootstraps Go from [go.dev](https://go.dev/dl/) instead), installs Python (version from [.python-version](.python-version)) and dependencies with [`uv`](https://github.com/astral-sh/uv), then runs `install.py`. Go and uv install first, so `install.py` can build the Go tools in the background while the other packages install. On macOS/Ubuntu it also switches the default shell to `zsh`.
 2. **`install.py`** reads [config.yaml](config.yaml) and:
    - links dotfiles from [assets/](assets) into `$HOME` (symlinks on macOS/Linux, stub files on Windows); anything already there is backed up as `<file>.bak.<timestamp>`,
    - creates `~/.gitconfig.local` if missing,
