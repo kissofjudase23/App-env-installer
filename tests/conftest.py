@@ -12,7 +12,7 @@ class PwshGroupScheduling(LoadGroupScheduling):
         return super()._split_scope(nodeid)
 
 
-# One worker for the pwsh tests: parallel pwsh crashes on macOS; install.ps1 uses fixed temp names
+# One worker for the pwsh tests: pwsh processes started at the same time crash on macOS
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_make_scheduler(config, log):
     if config.getvalue("dist") == "loadgroup":

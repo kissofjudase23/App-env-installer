@@ -271,6 +271,26 @@ def test_install_ps1_imports_cloud_packages_from_their_own_file(home):
     assert result.stdout.splitlines() == [f"False False False {total}"], result.stderr
 
 
+SUBSET_NAME_SCRIPT = """
+. '{install}'
+function Invoke-Native($Command, $Arguments) {{
+    $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
+    Write-Output (Split-Path $file -Leaf)
+    Write-Output "$PID"
+}}
+Install-WingetPackage -Only $GoToolchainIds 6> $null
+"""
+
+
+def test_install_ps1_names_the_winget_subset_file_per_process(home):
+    # Two runs at once (tests in parallel sessions, or a test beside an install) must not share it
+    result = run_pwsh(SUBSET_NAME_SCRIPT.format(install=INSTALL_PS1), home)
+    lines = result.stdout.split()
+    assert len(lines) == 2, result.stderr
+    name, pid = lines
+    assert name == f"app-env-installer-{pid}-winget-packages.json"
+
+
 # Get-Process is replaced by a stub that finds only the listed processes
 UPGRADE_SKIP_SCRIPT = """
 . '{install}'
