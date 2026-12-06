@@ -7,6 +7,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import types
 import urllib.error
 from pathlib import Path
 
@@ -549,7 +550,143 @@ def test_install_go_tools_skips_installed_unless_upgrade(
     make_installer(tmp_path, home, upgrade=upgrade, go_tools=tools).install_go_tools()
 
     expected = {"a": tools[0], "b": tools[1]}
-    assert sorted(commands) == [["/usr/bin/go", "install", expected[name]] for name in installed]
+    installs = [cmd for cmd in commands if cmd[1] == "install"]
+    assert sorted(installs) == [["/usr/bin/go", "install", expected[name]] for name in installed]
+
+
+@pytest.fixture
+def fake_go(monkeypatch, go):
+    """Answer go env, go version -m and go list -m like go would; record what gets installed.
+
+    Set fake_go.builds[binary name] = (go version, module, version) for tools that exist,
+    fake_go.latest[module@query] = version, and fake_go.list_error to make go list fail.
+    """
+
+    fake = types.SimpleNamespace(
+        goversion="go1.27.4", builds={}, latest={}, list_error="", listed=[], installs=[]
+    )
+
+    def run(cmd, **_):
+        def done(stdout="", code=0, stderr=""):
+            return subprocess.CompletedProcess(cmd, code, stdout, stderr)
+
+        match cmd[1:]:
+            case ["env", "GOVERSION"]:
+                return done(f"{fake.goversion}\n")
+            case ["version", "-m", binary]:
+                if Path(binary).name not in fake.builds:
+                    return done(code=1, stderr="not a Go binary")
+                built_with, module, version = fake.builds[Path(binary).name]
+                mod = f"\tmod\t{module}\t{version}\th1:x=\n"
+                return done(f"{binary}: {built_with}\n\tpath\tx\n{mod}")
+            case ["list", "-m", "-f", _, *queries]:
+                fake.listed.append(queries)
+                if fake.list_error:
+                    return done(code=1, stderr=fake.list_error)
+                return done("".join(f"{q.split('@')[0]} {fake.latest[q]}\n" for q in queries))
+            case ["install", pkg]:
+                fake.installs.append(pkg)
+                return done()
+        raise AssertionError(f"unexpected call: {cmd}")
+
+    monkeypatch.setattr(install.subprocess, "run", run)
+    go.mkdir()
+    return fake
+
+
+def test_install_go_tools_upgrade_rebuilds_only_outdated_tools(tmp_path, home, capsys, fake_go):
+    tools = {
+        "current": "example.com/current@latest",
+        "newer": "example.com/newer/cmd/newer@latest",
+        "oldgo": "example.com/oldgo@latest",
+        "pinned": "example.com/pinned@v1.2.0",
+        "repinned": "example.com/repinned@v1.3.0",
+    }
+    gobin = home / "bin"
+    for name in tools:
+        (gobin / name).write_text("")
+    fake_go.builds = {
+        "current": ("go1.27.4", "example.com/current", "v1.0.0"),
+        "newer": ("go1.27.4", "example.com/newer", "v1.0.0"),
+        "oldgo": ("go1.26.9", "example.com/oldgo", "v1.0.0"),
+        "pinned": ("go1.27.4", "example.com/pinned", "v1.2.0"),
+        "repinned": ("go1.27.4", "example.com/repinned", "v1.2.0"),
+    }
+    fake_go.latest = {
+        "example.com/current@latest": "v1.0.0",
+        "example.com/newer@latest": "v1.1.0",
+        "example.com/oldgo@latest": "v1.0.0",
+    }
+    make_installer(tmp_path, home, upgrade=True, go_tools=list(tools.values())).install_go_tools()
+
+    assert sorted(fake_go.installs) == sorted(tools[n] for n in ("newer", "oldgo", "repinned"))
+    # one lookup for every @latest tool; the pinned ones need none
+    assert fake_go.listed == [sorted(fake_go.latest)]
+    out = capsys.readouterr().out
+    assert f"skip {gobin / 'current'}: example.com/current v1.0.0 is up to date" in out
+    assert f"update {gobin / 'newer'}: example.com/newer v1.0.0 -> v1.1.0" in out
+    assert "built with go1.26.9, rebuilding with go1.27.4" in out
+    assert f"skip {gobin / 'pinned'}" in out
+    assert "example.com/repinned v1.2.0 -> v1.3.0" in out
+
+
+def test_install_go_tools_upgrade_all_current_installs_nothing(tmp_path, home, capsys, fake_go):
+    (home / "bin/gopls").write_text("")
+    fake_go.builds = {"gopls": ("go1.28.0", "golang.org/x/tools/gopls", "v0.24.0")}
+    fake_go.latest = {"golang.org/x/tools/gopls@latest": "v0.24.0"}
+    tools = ["golang.org/x/tools/gopls@latest"]
+    make_installer(tmp_path, home, upgrade=True, go_tools=tools).install_go_tools()
+
+    # a binary from a newer Go (GOTOOLCHAIN switched for the build) is not rebuilt
+    assert fake_go.installs == []
+    assert "nothing to do: all go tools up to date" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("build", "why"),
+    [
+        (None, "cannot read its build info"),
+        (("go1.27.4", "example.com/other", "v1.0.0"), "built from example.com/other"),
+    ],
+)
+def test_install_go_tools_upgrade_rebuilds_unknown_builds(
+    tmp_path, home, capsys, fake_go, build, why
+):
+    (home / "bin/tool").write_text("")
+    if build:
+        fake_go.builds = {"tool": build}
+        fake_go.latest = {"example.com/other@latest": "v1.0.0"}
+    tools = ["example.com/tool@latest"]
+    make_installer(tmp_path, home, upgrade=True, go_tools=tools).install_go_tools()
+
+    assert fake_go.installs == tools
+    assert why in capsys.readouterr().out
+
+
+def test_install_go_tools_upgrade_rebuilds_all_when_lookup_fails(tmp_path, home, capsys, fake_go):
+    for name in ("a", "b"):
+        (home / "bin" / name).write_text("")
+        fake_go.builds[name] = ("go1.27.4", f"example.com/{name}", "v1.0.0")
+    fake_go.list_error = "proxy.golang.org: no such host"
+    tools = ["example.com/a@latest", "example.com/b@latest"]
+    make_installer(tmp_path, home, upgrade=True, go_tools=tools).install_go_tools()
+
+    assert sorted(fake_go.installs) == tools
+    err = capsys.readouterr().err
+    assert "cannot look up the latest go tool versions, updating all" in err
+    assert "no such host" in err
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("go1.27.4", (1, 27, 4)), ("go1.28", (1, 28, 0)), ("go1.28rc1", (1, 28, 0)), ("devel", None)],
+)
+def test_go_version_tuple(version, expected):
+    assert install.go_version_tuple(version) == expected
+
+
+def test_resolve_go_modules_without_queries_runs_nothing():
+    assert install.resolve_go_modules("/usr/bin/go", []) == {}
 
 
 def test_install_go_tools_skips_without_go(tmp_path, home, commands, capsys):
