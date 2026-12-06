@@ -5,17 +5,31 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import PwshGroupScheduling
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = ROOT / "assets/shell/profile.ps1"
 INSTALL_PS1 = ROOT / "install.ps1"
 PROXY = "http://proxy.example.com:8080"
 
-# One xdist worker (--dist loadgroup): pwsh processes started at the same time crash on macOS
-pytestmark = pytest.mark.xdist_group(name="pwsh")
 # Even one at a time, pwsh on macOS runners now and then dies from SIGSEGV with no output; such a
 # crash says nothing about the script under test, so run_pwsh starts it again
 PWSH_ATTEMPTS = 3
+
+
+@pytest.mark.parametrize(
+    ("nodeid", "scope"),
+    [
+        ("tests/test_powershell.py::test_x[a]", "pwsh"),
+        # nodeids are relative to the rootdir
+        ("test_powershell.py::test_x", "pwsh"),
+        ("tests/test_shell.py::test_y", "tests/test_shell.py::test_y"),
+    ],
+)
+def test_conftest_runs_pwsh_tests_on_one_worker(nodeid, scope):
+    # A broken grouping fails nothing else: the pwsh tests would just run side by side again
+    scheduler = object.__new__(PwshGroupScheduling)
+    assert scheduler._split_scope(nodeid) == scope
 
 
 @pytest.fixture
