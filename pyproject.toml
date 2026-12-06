@@ -24,7 +24,7 @@ package = false
 pythonpath = ["."]
 testpaths = ["tests"]
 # The shell and pwsh smoke tests each spawn a process; pytest-xdist runs them side by side,
-# except the pwsh ones, which test_powershell.py pins to one worker (xdist_group)
+# except the pwsh ones, which tests/conftest.py pins to one worker
 addopts = "-n auto --dist loadgroup"
 
 [tool.ruff]

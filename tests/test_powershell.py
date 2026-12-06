@@ -11,8 +11,7 @@ PROFILE = ROOT / "assets/shell/profile.ps1"
 INSTALL_PS1 = ROOT / "install.ps1"
 PROXY = "http://proxy.example.com:8080"
 
-# One xdist worker (--dist loadgroup): pwsh processes started at the same time crash on macOS
-pytestmark = pytest.mark.xdist_group(name="pwsh")
+# conftest.py runs these tests on one xdist worker.
 # Even one at a time, pwsh on macOS runners now and then dies from SIGSEGV with no output; such a
 # crash says nothing about the script under test, so run_pwsh starts it again
 PWSH_ATTEMPTS = 3
