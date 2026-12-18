@@ -82,9 +82,10 @@ jobs:
           # PATH; the runner's own Python must not win
           $python = pwsh -NonInteractive -Command '(Get-Command python).Source'
           if ($python -ne "$HOME\.local\bin\python.exe") { throw "python resolves to '$python', not uv's" }
-          # The init.vim stub must load the vimrc, whose first launch installs vim-plug and the plugins
-          nvim --headless '+PlugInstall --sync' +qa
-          if ($LASTEXITCODE -ne 0) { throw 'nvim PlugInstall failed' }
+          # The init.vim stub must load the vimrc without errors (nvim still exits 0 after them); its
+          # first launch installs vim-plug and the plugins
+          $out = nvim --headless '+PlugInstall --sync' +qa 2>&1
+          if ($LASTEXITCODE -ne 0 -or $out) { throw "nvim PlugInstall failed: $out" }
           foreach ($plugin in 'molokai', 'kanagawa.nvim', 'nerdtree', 'ale', 'vim-easy-align', 'fzf', 'fzf.vim', 'vim-go') {
             if (-not (Test-Path "$HOME\.vim\plugged\$plugin\.git")) { throw "$plugin not installed" }
           }

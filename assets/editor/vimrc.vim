@@ -22,25 +22,35 @@ let s:plug_path = has('nvim')
     \ ? stdpath('data') . '/site/autoload/plug.vim'
     \ : expand('~/.vim/autoload/plug.vim')
 if empty(glob(s:plug_path))
-    silent execute '!curl -fLo ' . shellescape(s:plug_path) . ' --create-dirs '
-        \ . 'https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim'
-    " autoload dirs created after startup are not on the runtimepath yet
-    execute 'source ' . fnameescape(s:plug_path)
-    autocmd vimrc VimEnter * PlugInstall --sync | source $MYVIMRC
+    let s:curl = ['curl', '-fsSLo', s:plug_path, '--create-dirs',
+        \ 'https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim']
+    " nvim runs a List without the shell, whose Windows flags Nvim 0.13 sets only after the vimrc
+    let s:out = system(has('nvim') ? s:curl : join(map(copy(s:curl), 'shellescape(v:val)')))
+    if v:shell_error || !filereadable(s:plug_path)
+        " A broken-off download leaves part of the file, which would stop every later retry
+        call delete(s:plug_path)
+        echoerr 'vim-plug download failed: ' . trim(s:out)
+    else
+        " autoload dirs created after startup are not on the runtimepath yet
+        execute 'source ' . fnameescape(s:plug_path)
+        autocmd vimrc VimEnter * PlugInstall --sync | source $MYVIMRC
+    endif
 endif
 
-call plug#begin('~/.vim/plugged')
-" Both stay registered: vim and nvim share ~/.vim/plugged, so :PlugClean would delete the other's
-Plug 'tomasr/molokai', has('nvim') ? {'on': []} : {}
-Plug 'rebelot/kanagawa.nvim', has('nvim') ? {} : {'on': []}
-Plug 'preservim/nerdtree'
-Plug 'dense-analysis/ale'
-Plug 'junegunn/vim-easy-align'
-" The Vim side of fzf only; the fzf binary comes from the OS packages
-Plug 'junegunn/fzf'
-Plug 'junegunn/fzf.vim'
-Plug 'fatih/vim-go'
-call plug#end()
+if filereadable(s:plug_path)
+    call plug#begin('~/.vim/plugged')
+    " Both stay registered: vim and nvim share ~/.vim/plugged, so :PlugClean would delete the other's
+    Plug 'tomasr/molokai', has('nvim') ? {'on': []} : {}
+    Plug 'rebelot/kanagawa.nvim', has('nvim') ? {} : {'on': []}
+    Plug 'preservim/nerdtree'
+    Plug 'dense-analysis/ale'
+    Plug 'junegunn/vim-easy-align'
+    " The Vim side of fzf only; the fzf binary comes from the OS packages
+    Plug 'junegunn/fzf'
+    Plug 'junegunn/fzf.vim'
+    Plug 'fatih/vim-go'
+    call plug#end()
+endif
 
 " :PlugInstall / :PlugUpdate / :PlugClean / :PlugStatus
 
