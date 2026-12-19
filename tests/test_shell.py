@@ -47,6 +47,13 @@ def run_shell(
     )
 
 
+def run_install_sh(
+    script: str, home: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    """Run script in bash with install.sh as $1 and args after it; it starts with `source "$1"`."""
+    return run_shell("bash", script, home, str(INSTALL_SH), *args, env=env)
+
+
 @pytest.mark.parametrize(
     ("shell", "path"),
     [
@@ -162,7 +169,7 @@ def test_non_interactive_bash_login_prints_nothing(home):
 )
 def test_version_at_least(home, minimum, current, ok):
     script = 'source "$1"; if version_at_least "$2" "$3"; then echo yes; else echo no; fi'
-    result = run_shell("bash", script, home, str(INSTALL_SH), minimum, current)
+    result = run_install_sh(script, home, minimum, current)
     assert result.stdout == ("yes\n" if ok else "no\n"), result.stderr
 
 
@@ -182,7 +189,7 @@ github_api repos/o/r/releases/latest
 @pytest.mark.parametrize("token_var", ["GITHUB_TOKEN", "GH_TOKEN"])
 def test_github_api_sends_token_via_stdin(home, token_var):
     env = {token_var: "s3cret"}
-    result = run_shell("bash", GITHUB_API_SCRIPT, home, str(INSTALL_SH), env=env)
+    result = run_install_sh(GITHUB_API_SCRIPT, home, env=env)
 
     assert result.stdout.splitlines() == [
         f"args: {CURL_RETRY} -fsSL -H @- https://api.github.com/repos/o/r/releases/latest",
@@ -191,7 +198,7 @@ def test_github_api_sends_token_via_stdin(home, token_var):
 
 
 def test_github_api_without_token(home):
-    result = run_shell("bash", GITHUB_API_SCRIPT, home, str(INSTALL_SH))
+    result = run_install_sh(GITHUB_API_SCRIPT, home)
 
     assert result.stdout.splitlines() == [
         f"args: {CURL_RETRY} -fsSL https://api.github.com/repos/o/r/releases/latest"
@@ -213,12 +220,12 @@ ARCH_SCRIPT = 'source "$1"; machine="$3"; uname() { echo "${machine}"; }; ubuntu
     ],
 )
 def test_ubuntu_arch(home, naming, machine, expected):
-    result = run_shell("bash", ARCH_SCRIPT, home, str(INSTALL_SH), naming, machine)
+    result = run_install_sh(ARCH_SCRIPT, home, naming, machine)
     assert result.stdout == f"{expected}\n", result.stderr
 
 
 def test_ubuntu_arch_rejects_unknown_machine(home):
-    result = run_shell("bash", ARCH_SCRIPT, home, str(INSTALL_SH), "go", "riscv64")
+    result = run_install_sh(ARCH_SCRIPT, home, "go", "riscv64")
     assert result.returncode == 1
     assert "Unsupported architecture for go: riscv64" in result.stderr
 
@@ -263,7 +270,7 @@ def test_github_release_asset_verifies_sha256(home, name, digest, error, downloa
         asset["digest"] = digest
     release = json.dumps({"tag_name": "v1.2.3", "assets": [asset]})
 
-    result = run_shell("bash", RELEASE_ASSET_SCRIPT, home, str(INSTALL_SH), release, PAYLOAD)
+    result = run_install_sh(RELEASE_ASSET_SCRIPT, home, release, PAYLOAD)
 
     assert (home / "asset").exists() is downloaded, result.stderr
     if error is None:
@@ -285,20 +292,20 @@ def test_github_release_asset_verifies_sha256(home, name, digest, error, downloa
 )
 def test_parse_args(home, args, expected):
     script = 'source "$1"; shift; parse_args "$@"; echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD}"'
-    result = run_shell("bash", script, home, str(INSTALL_SH), *args)
+    result = run_install_sh(script, home, *args)
     assert (result.returncode, result.stdout) == (0, f"{expected}\n"), result.stderr
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_parse_args_help(home, flag):
-    result = run_shell("bash", 'source "$1"; parse_args "$2"', home, str(INSTALL_SH), flag)
+    result = run_install_sh('source "$1"; parse_args "$2"', home, flag)
     assert result.returncode == 0
     assert result.stdout.startswith("Usage: bash install.sh [--upgrade] [--cloud]")
     assert result.stderr == ""
 
 
 def test_parse_args_rejects_unknown_argument(home):
-    result = run_shell("bash", 'source "$1"; parse_args --bogus', home, str(INSTALL_SH))
+    result = run_install_sh('source "$1"; parse_args --bogus', home)
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("Error: Unknown argument: --bogus\nUsage:")
@@ -439,11 +446,9 @@ def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours
         path = (nvim_root / "bin" if name == "nvim" else release_bin) / name
         path.write_text(f"#!/bin/sh\nprintf '%b\\n' '{output}'\n")
         path.chmod(0o755)
-    result = run_shell(
-        "bash",
+    result = run_install_sh(
         RELEASE_TOOLS_SCRIPT,
         home,
-        str(INSTALL_SH),
         coreutils_path,
         fzf_version,
         str(release_bin),
@@ -488,7 +493,7 @@ def uv_stub(tmp_path: Path) -> str:
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
 def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
     script = GO_TOOLS_SCRIPT + "start_go_tools\nrun_install_py\nwait_go_tools\n"
-    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, *args)
+    result = run_install_sh(script, home, uv_stub, *args)
     # the build's output waits for wait_go_tools, after install.py's other actions
     assert result.stdout.splitlines() == [
         "uv python install --default",
@@ -501,7 +506,7 @@ def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
 
 def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
     script = GO_TOOLS_SCRIPT + 'run_steps "start_go_tools|Start" "wait_go_tools|Wait"\n'
-    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, env={"GO_TOOLS_FAIL": "1"})
+    result = run_install_sh(script, home, uv_stub, env={"GO_TOOLS_FAIL": "1"})
     assert result.returncode != 0
     # the failure shows up in the wait step, with the build's own output
     assert result.stdout.splitlines()[-2:] == [
@@ -526,7 +531,7 @@ GO_TOOLS_PID=""
 stop_go_tools
 """
     )
-    result = run_shell("bash", script, home, str(INSTALL_SH), uv_stub, env={"GO_TOOLS_SLEEP": "1"})
+    result = run_install_sh(script, home, uv_stub, env={"GO_TOOLS_SLEEP": "1"})
     # 128 + SIGTERM; a second call, after the build is done, does nothing
     assert result.stdout.splitlines() == ["status=143"], result.stderr
 
@@ -568,9 +573,7 @@ BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
     ids=["install", "upgrade", "cloud-install", "cloud-upgrade"],
 )
 def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
-    result = run_shell(
-        "bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), "install_pkgs_for_darwin", *args
-    )
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_pkgs_for_darwin", *args)
     assert result.stdout.splitlines() == expected, result.stderr
     assert (home / "Brewfile.1").read_text() == brewfile
 
@@ -584,9 +587,7 @@ def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
     ids=["install", "upgrade"],
 )
 def test_install_brew_go_uv_for_darwin_takes_them_from_the_brewfile(home, args, expected):
-    result = run_shell(
-        "bash", DARWIN_PKGS_SCRIPT, home, str(INSTALL_SH), "install_brew_go_uv_for_darwin", *args
-    )
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_brew_go_uv_for_darwin", *args)
     assert result.stdout.splitlines() == expected, result.stderr
     assert (home / "Brewfile.1").read_text() == 'brew "go"\nbrew "uv"\n'
 
@@ -624,7 +625,7 @@ def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, expe
     uv.chmod(0o755)
     env = {"GH_TOKEN": token} if token else None
 
-    result = run_shell("bash", UBUNTU_PKGS_SCRIPT, home, str(INSTALL_SH), *args, env=env)
+    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, *args, env=env)
 
     flags = "-y" if args else "-y --no-upgrade"
     install = f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags}"
@@ -650,7 +651,7 @@ install_cloud_pkgs_for_ubuntu
 
 @pytest.mark.parametrize("args", [[], ["--upgrade"]], ids=["install", "upgrade"])
 def test_install_cloud_pkgs_for_ubuntu(home, args):
-    result = run_shell("bash", UBUNTU_CLOUD_PKGS_SCRIPT, home, str(INSTALL_SH), *args)
+    result = run_install_sh(UBUNTU_CLOUD_PKGS_SCRIPT, home, *args)
 
     packages = apt_packages("apt-cloud-packages.txt")
     # install_aws_cli_for_ubuntu runs right after and unzips the AWS installer
@@ -685,7 +686,7 @@ add_apt_repo app-env-installer-test app-env-installer-test.asc https://example.c
 
 def test_add_apt_repo_installs_key_then_writes_source(home):
     keyring = "/etc/apt/keyrings/app-env-installer-test.asc"
-    result = run_shell("bash", ADD_APT_REPO_SCRIPT, home, str(INSTALL_SH))
+    result = run_install_sh(ADD_APT_REPO_SCRIPT, home)
     assert result.returncode == 0
     assert result.stderr.splitlines() == [
         "sudo mkdir -p -m 755 /etc/apt/keyrings",
@@ -715,9 +716,7 @@ apt_suite "$3"
     ids=["published", "fallback"],
 )
 def test_apt_suite_falls_back_until_codename_is_published(home, published, suite, message):
-    result = run_shell(
-        "bash", APT_SUITE_SCRIPT, home, str(INSTALL_SH), published, "https://repo.example.com"
-    )
+    result = run_install_sh(APT_SUITE_SCRIPT, home, published, "https://repo.example.com")
     assert (result.returncode, result.stdout) == (0, f"{suite}\n")
     assert message in result.stderr
     assert bool(result.stderr) is bool(message)
@@ -749,7 +748,7 @@ def test_install_aws_cli_for_ubuntu(tmp_path, home, installed, args, installs):
     if installed:
         (release_bin / "aws").write_text("")
         (release_bin / "aws").chmod(0o755)
-    result = run_shell("bash", AWS_CLI_SCRIPT, home, str(INSTALL_SH), str(release_bin), *args)
+    result = run_install_sh(AWS_CLI_SCRIPT, home, str(release_bin), *args)
     expected = (
         [
             "Installing the latest AWS CLI v2 to /usr/local/aws-cli...",
@@ -802,7 +801,7 @@ DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs
     ids=["darwin", "darwin-cloud", "linux", "linux-cloud"],
 )
 def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_steps):
-    result = run_shell("bash", PLAN_STEPS_SCRIPT, home, str(INSTALL_SH), os_name, *args)
+    result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, *args)
     assert result.stdout.splitlines() == [
         *os_steps,
         "run_install_py",
@@ -825,7 +824,7 @@ login_shell
 
 @pytest.mark.parametrize(("os_name", "shell"), [("Darwin", "/bin/zsh"), ("Linux", "/usr/bin/zsh")])
 def test_login_shell(home, os_name, shell):
-    result = run_shell("bash", LOGIN_SHELL_SCRIPT, home, str(INSTALL_SH), os_name)
+    result = run_install_sh(LOGIN_SHELL_SCRIPT, home, os_name)
     assert result.stdout == f"{shell}\n", result.stderr
 
 
@@ -846,7 +845,7 @@ def test_change_default_shell_to_zsh(home, current):
     if zsh is None:
         pytest.skip("zsh is not installed")
     current = zsh if current == "zsh" else current
-    result = run_shell("bash", CHSH_SCRIPT, home, str(INSTALL_SH), current)
+    result = run_install_sh(CHSH_SCRIPT, home, current)
     expected = (
         [f"Default shell is already {zsh}, skip chsh"]
         if current == zsh
@@ -867,9 +866,7 @@ run_steps "$@"
 
 
 def test_run_steps_prints_plan_then_numbered_steps(home):
-    result = run_shell(
-        "bash", STEPS_SCRIPT, home, str(INSTALL_SH), "first|First step", "second|Second step"
-    )
+    result = run_install_sh(STEPS_SCRIPT, home, "first|First step", "second|Second step")
     # stdout is a pipe here, so the headings carry no color codes
     assert result.stdout.splitlines() == [
         "    Steps:",
@@ -886,9 +883,7 @@ def test_run_steps_prints_plan_then_numbered_steps(home):
 
 def test_run_steps_names_the_failed_step(home):
     script = "set -Eeuo pipefail\n" + STEPS_SCRIPT
-    result = run_shell(
-        "bash", script, home, str(INSTALL_SH), "first|First step", "broken|Broken step"
-    )
+    result = run_install_sh(script, home, "first|First step", "broken|Broken step")
     assert result.returncode != 0
     assert "second ran" not in result.stdout
     assert "Error: step [2/2] Broken step failed" in result.stderr

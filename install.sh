@@ -20,6 +20,24 @@ CURRENT_STEP=""
 GO_TOOLS_PID=""
 GO_TOOLS_LOG=""
 
+# Minimum versions and install locations
+UBUNTU_MIN_VERSION="24.04"
+# Suite for vendor apt repos that have not published this Ubuntu's codename yet
+APT_SUITE_FALLBACK="noble"
+AWS_CLI_ROOT="/usr/local/aws-cli"
+GO_MIN_VERSION="1.21"
+GO_ROOT="/usr/local/go"
+FZF_MIN_VERSION="0.63"
+NVIM_MIN_VERSION="0.11"
+NVIM_ROOT="/opt/nvim"
+# GitHub-release binaries; ahead of /usr/bin on PATH, so they win over apt's older copies
+RELEASE_BIN_DIR="/usr/local/bin"
+# Transient errors (timeouts, 429, 5xx) only; not for `curl | sh`, where a retry could
+# append a second copy to what the shell already read
+CURL_RETRY=(--retry 3 --connect-timeout 10)
+
+####### Output, arguments and shared helpers #######
+
 # Bold cyan on a terminal; plain when piped (CI logs) or NO_COLOR is set
 function heading() {
     if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -92,6 +110,16 @@ function keep_installed() {
     echo "$1 found, skip install (--upgrade to update)"
 }
 
+# Succeeds (and says so) when tool $1 at version $2 meets the minimum $3 and should be kept
+function keep_min_version() {
+    version_at_least "$3" "$2" && keep_installed "$1 $2"
+}
+
+# Succeeds when version $2 >= $1
+function version_at_least() {
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
+}
+
 function detect_os() {
     local os_type
     os_type="$(uname -s)"
@@ -126,157 +154,7 @@ function detect_os() {
     esac
 }
 
-# The user's login shell from the account database; $SHELL stays stale until the next login
-function login_shell() {
-    local user
-    user="$(id -un)"
-    case "$(uname -s)" in
-        Darwin) dscl . -read "/Users/${user}" UserShell | sed 's/^UserShell: //' ;;
-        *) getent passwd "${user}" | cut -d: -f7 ;;
-    esac
-}
-
-function change_default_shell_to_zsh() {
-    local zsh_path
-    zsh_path="$(command -v zsh)"
-
-    if ! grep -qxF "${zsh_path}" /etc/shells; then
-        echo "Adding ${zsh_path} to /etc/shells..."
-        echo "${zsh_path}" | sudo tee -a /etc/shells > /dev/null
-    fi
-
-    if [ "$(login_shell)" != "${zsh_path}" ]; then
-        echo "Changing default shell to ${zsh_path}..."
-        # sudo reuses the credentials cached by earlier steps; plain chsh asks for a password
-        sudo chsh -s "${zsh_path}" "$(id -un)"
-    else
-        echo "Default shell is already ${zsh_path}, skip chsh"
-    fi
-}
-
-# Write /etc/apt/sources.list.d/$1.list for repo "$4" (URL, suite, components), signed by the
-# key at URL $3, kept as /etc/apt/keyrings/$2 (.asc for armored keys, which apt reads as they are)
-function add_apt_repo() {
-    local name="$1" keyring="/etc/apt/keyrings/$2" key_url="$3" repo="$4" tmp
-    if [ ! -f "${keyring}" ]; then
-        sudo mkdir -p -m 755 /etc/apt/keyrings
-        # download fully first; a failed curl must not leave a partial keyring behind
-        tmp="$(mktemp "${WORK_DIR}/XXXXXX")"
-        curl "${CURL_RETRY[@]}" -fsSL -o "${tmp}" "${key_url}"
-        sudo install -m 0644 "${tmp}" "${keyring}"
-    fi
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=${keyring}] ${repo}" |
-        sudo tee "/etc/apt/sources.list.d/${name}.list" > /dev/null
-}
-
-function add_gh_apt_repo() {
-    # Ubuntu's own gh lags far behind; the official repo keeps it current through apt
-    add_apt_repo github-cli githubcli-archive-keyring.gpg \
-        https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-        "https://cli.github.com/packages stable main"
-}
-
-# Suite to use from the apt repo at URL $1: this Ubuntu's codename, or APT_SUITE_FALLBACK while
-# the vendor has not published that codename yet (new releases lag behind)
-function apt_suite() {
-    if curl "${CURL_RETRY[@]}" -fsSIL -o /dev/null "$1/dists/${VERSION_CODENAME}/Release"; then
-        echo "${VERSION_CODENAME}"
-    else
-        echo "No ${VERSION_CODENAME} suite at $1 yet, using ${APT_SUITE_FALLBACK}" >&2
-        echo "${APT_SUITE_FALLBACK}"
-    fi
-}
-
-# apt-get install the packages listed in file $1 (# comments allowed)
-function apt_install() {
-    local -a pkgs flags=(-y)
-    read -r -d '' -a pkgs < <(sed -e 's/#.*//' "$1") || true
-    # Without --upgrade only install what is missing, like winget import --no-upgrade
-    if ((UPGRADE == 0)); then
-        flags+=(--no-upgrade)
-    fi
-    # sudo drops exported variables, so pass DEBIAN_FRONTEND through env
-    sudo env DEBIAN_FRONTEND=noninteractive apt-get install "${flags[@]}" "${pkgs[@]}"
-}
-
-function link_debian_renamed_tools() {
-    # Debian renames fd and bat to avoid clashes; expose the upstream names
-    local pair src dst
-    for pair in fdfind:fd batcat:bat; do
-        src="${pair%%:*}"
-        dst="${pair##*:}"
-        if command -v "${dst}" &> /dev/null; then
-            echo "${dst} found, skip link"
-        elif command -v "${src}" &> /dev/null; then
-            echo "Linking /usr/local/bin/${dst} to ${src}..."
-            sudo ln -sf "$(command -v "${src}")" "/usr/local/bin/${dst}"
-        else
-            echo "${src} not found, skip link"
-        fi
-    done
-}
-
-function install_pkgs_for_ubuntu() {
-    echo "Installing apt packages for Ubuntu..."
-
-    add_gh_apt_repo
-    sudo apt-get update -y
-    apt_install packages/apt-packages.txt
-
-    # Never let the uv installer edit rc files (they may be symlinks into this repo);
-    # common.sh already puts ~/.local/bin on PATH
-    export PATH="${HOME}/.local/bin:${PATH}"
-    if ! command -v uv &> /dev/null; then
-        echo "Installing uv to ${HOME}/.local/bin..."
-        curl -LsSf https://astral.sh/uv/install.sh |
-            env UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="${HOME}/.local/bin" sh
-    elif ((UPGRADE == 1)) && [[ "$(command -v uv)" == "${HOME}/.local/bin/uv" ]]; then
-        # uv reads a GitHub token (rate limit) only from UV_GITHUB_TOKEN
-        local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
-        echo "Updating uv..."
-        if [[ -n "${token}" ]]; then
-            UV_GITHUB_TOKEN="${token}" uv self update
-        else
-            uv self update
-        fi
-    else
-        echo "uv found, skip install"
-    fi
-}
-
-UBUNTU_MIN_VERSION="24.04"
-# Suite for vendor apt repos that have not published this Ubuntu's codename yet
-APT_SUITE_FALLBACK="noble"
-AWS_CLI_ROOT="/usr/local/aws-cli"
-GO_MIN_VERSION="1.21"
-GO_ROOT="/usr/local/go"
-FZF_MIN_VERSION="0.63"
-NVIM_MIN_VERSION="0.11"
-NVIM_ROOT="/opt/nvim"
-# GitHub-release binaries; ahead of /usr/bin on PATH, so they win over apt's older copies
-RELEASE_BIN_DIR="/usr/local/bin"
-# Transient errors (timeouts, 429, 5xx) only; not for `curl | sh`, where a retry could
-# append a second copy to what the shell already read
-CURL_RETRY=(--retry 3 --connect-timeout 10)
-
-# Succeeds when version $2 >= $1
-function version_at_least() {
-    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
-}
-
-# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64)
-function ubuntu_arch() {
-    case "$1:$(uname -m)" in
-        go:x86_64) echo "amd64" ;;
-        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64) echo "arm64" ;;
-        rust:x86_64 | nvim:x86_64) echo "x86_64" ;;
-        rust:aarch64 | rust:arm64) echo "aarch64" ;;
-        *)
-            echo "Error: Unsupported architecture for $1: $(uname -m)" >&2
-            exit 1
-            ;;
-    esac
-}
+####### GitHub releases (Ubuntu) #######
 
 # GET api.github.com/$1; GITHUB_TOKEN/GH_TOKEN lifts the 60 requests/hour anonymous limit.
 # The header goes through stdin so the token never shows up in ps.
@@ -343,6 +221,112 @@ function install_github_binary() {
     sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${binary}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
 }
 
+####### Ubuntu #######
+
+# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64)
+function ubuntu_arch() {
+    case "$1:$(uname -m)" in
+        go:x86_64) echo "amd64" ;;
+        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64) echo "arm64" ;;
+        rust:x86_64 | nvim:x86_64) echo "x86_64" ;;
+        rust:aarch64 | rust:arm64) echo "aarch64" ;;
+        *)
+            echo "Error: Unsupported architecture for $1: $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# Write /etc/apt/sources.list.d/$1.list for repo "$4" (URL, suite, components), signed by the
+# key at URL $3, kept as /etc/apt/keyrings/$2 (.asc for armored keys, which apt reads as they are)
+function add_apt_repo() {
+    local name="$1" keyring="/etc/apt/keyrings/$2" key_url="$3" repo="$4" tmp
+    if [ ! -f "${keyring}" ]; then
+        sudo mkdir -p -m 755 /etc/apt/keyrings
+        # download fully first; a failed curl must not leave a partial keyring behind
+        tmp="$(mktemp "${WORK_DIR}/XXXXXX")"
+        curl "${CURL_RETRY[@]}" -fsSL -o "${tmp}" "${key_url}"
+        sudo install -m 0644 "${tmp}" "${keyring}"
+    fi
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=${keyring}] ${repo}" |
+        sudo tee "/etc/apt/sources.list.d/${name}.list" > /dev/null
+}
+
+function add_gh_apt_repo() {
+    # Ubuntu's own gh lags far behind; the official repo keeps it current through apt
+    add_apt_repo github-cli githubcli-archive-keyring.gpg \
+        https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        "https://cli.github.com/packages stable main"
+}
+
+# Suite to use from the apt repo at URL $1: this Ubuntu's codename, or APT_SUITE_FALLBACK while
+# the vendor has not published that codename yet (new releases lag behind)
+function apt_suite() {
+    if curl "${CURL_RETRY[@]}" -fsSIL -o /dev/null "$1/dists/${VERSION_CODENAME}/Release"; then
+        echo "${VERSION_CODENAME}"
+    else
+        echo "No ${VERSION_CODENAME} suite at $1 yet, using ${APT_SUITE_FALLBACK}" >&2
+        echo "${APT_SUITE_FALLBACK}"
+    fi
+}
+
+# apt-get install the packages listed in file $1 (# comments allowed)
+function apt_install() {
+    local -a pkgs flags=(-y)
+    read -r -d '' -a pkgs < <(sed -e 's/#.*//' "$1") || true
+    # Without --upgrade only install what is missing, like winget import --no-upgrade
+    if ((UPGRADE == 0)); then
+        flags+=(--no-upgrade)
+    fi
+    # sudo drops exported variables, so pass DEBIAN_FRONTEND through env
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install "${flags[@]}" "${pkgs[@]}"
+}
+
+function install_pkgs_for_ubuntu() {
+    echo "Installing apt packages for Ubuntu..."
+
+    add_gh_apt_repo
+    sudo apt-get update -y
+    apt_install packages/apt-packages.txt
+
+    # Never let the uv installer edit rc files (they may be symlinks into this repo);
+    # common.sh already puts ~/.local/bin on PATH
+    export PATH="${HOME}/.local/bin:${PATH}"
+    if ! command -v uv &> /dev/null; then
+        echo "Installing uv to ${HOME}/.local/bin..."
+        curl -LsSf https://astral.sh/uv/install.sh |
+            env UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="${HOME}/.local/bin" sh
+    elif ((UPGRADE == 1)) && [[ "$(command -v uv)" == "${HOME}/.local/bin/uv" ]]; then
+        # uv reads a GitHub token (rate limit) only from UV_GITHUB_TOKEN
+        local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+        echo "Updating uv..."
+        if [[ -n "${token}" ]]; then
+            UV_GITHUB_TOKEN="${token}" uv self update
+        else
+            uv self update
+        fi
+    else
+        echo "uv found, skip install"
+    fi
+}
+
+function link_debian_renamed_tools() {
+    # Debian renames fd and bat to avoid clashes; expose the upstream names
+    local pair src dst
+    for pair in fdfind:fd batcat:bat; do
+        src="${pair%%:*}"
+        dst="${pair##*:}"
+        if command -v "${dst}" &> /dev/null; then
+            echo "${dst} found, skip link"
+        elif command -v "${src}" &> /dev/null; then
+            echo "Linking /usr/local/bin/${dst} to ${src}..."
+            sudo ln -sf "$(command -v "${src}")" "/usr/local/bin/${dst}"
+        else
+            echo "${src} not found, skip link"
+        fi
+    done
+}
+
 function go_is_recent_enough() {
     local current
     command -v go &> /dev/null || return 1
@@ -384,7 +368,7 @@ function install_release_tools_for_ubuntu() {
 
     # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
-    if ! { version_at_least "${FZF_MIN_VERSION}" "${current}" && keep_installed "fzf ${current}"; } &&
+    if ! keep_min_version fzf "${current}" "${FZF_MIN_VERSION}" &&
         ! release_is_latest junegunn/fzf "${RELEASE_BIN_DIR}/fzf"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf
     fi
@@ -410,10 +394,8 @@ function install_neovim_for_ubuntu() {
     local current tmp_dir arch
     current="$(command -v nvim &> /dev/null && nvim --version | head -n1 || echo 0)"
     current="${current#NVIM v}"
-    if version_at_least "${NVIM_MIN_VERSION}" "${current}" && keep_installed "Neovim ${current}"; then
-        return
-    fi
-    if release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
+    if keep_min_version Neovim "${current}" "${NVIM_MIN_VERSION}" ||
+        release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
         return
     fi
 
@@ -461,6 +443,8 @@ function install_aws_cli_for_ubuntu() {
     sudo "${tmp_dir}/aws/install" --bin-dir "${RELEASE_BIN_DIR}" --install-dir "${AWS_CLI_ROOT}" --update
 }
 
+####### macOS #######
+
 function load_brew_env() {
     local brew_bin
     for brew_bin in /opt/homebrew/bin/brew /usr/local/bin/brew; do
@@ -469,6 +453,16 @@ function load_brew_env() {
             return
         fi
     done
+}
+
+# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
+# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
+function brew_bundle() {
+    if ((UPGRADE == 1)); then
+        brew bundle install --upgrade --file="$1"
+    else
+        brew bundle install --no-upgrade --file="$1"
+    fi
 }
 
 function install_brew_go_uv_for_darwin() {
@@ -497,15 +491,7 @@ function install_pkgs_for_darwin() {
     cat "${brewfiles[@]}" | brew_bundle -
 }
 
-# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
-# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
-function brew_bundle() {
-    if ((UPGRADE == 1)); then
-        brew bundle install --upgrade --file="$1"
-    else
-        brew bundle install --no-upgrade --file="$1"
-    fi
-}
+####### Python, install.py and the background Go tools build #######
 
 # Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
 # while later steps install packages; wait_go_tools prints its output
@@ -548,6 +534,38 @@ function stop_go_tools() {
         kill "${GO_TOOLS_PID}" 2> /dev/null || true
     fi
 }
+
+####### Login shell #######
+
+# The user's login shell from the account database; $SHELL stays stale until the next login
+function login_shell() {
+    local user
+    user="$(id -un)"
+    case "$(uname -s)" in
+        Darwin) dscl . -read "/Users/${user}" UserShell | sed 's/^UserShell: //' ;;
+        *) getent passwd "${user}" | cut -d: -f7 ;;
+    esac
+}
+
+function change_default_shell_to_zsh() {
+    local zsh_path
+    zsh_path="$(command -v zsh)"
+
+    if ! grep -qxF "${zsh_path}" /etc/shells; then
+        echo "Adding ${zsh_path} to /etc/shells..."
+        echo "${zsh_path}" | sudo tee -a /etc/shells > /dev/null
+    fi
+
+    if [ "$(login_shell)" != "${zsh_path}" ]; then
+        echo "Changing default shell to ${zsh_path}..."
+        # sudo reuses the credentials cached by earlier steps; plain chsh asks for a password
+        sudo chsh -s "${zsh_path}" "$(id -un)"
+    else
+        echo "Default shell is already ${zsh_path}, skip chsh"
+    fi
+}
+
+####### Plan and main #######
 
 # Every step goes in STEPS, so the plan printed up front matches what runs
 function plan_steps() {

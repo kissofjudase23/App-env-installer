@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from enum import Enum, unique
+from enum import StrEnum, unique
 from pathlib import Path
 from typing import NoReturn
 
@@ -62,14 +62,14 @@ class NotSupportError(InstallerError):
 
 
 @unique
-class SupportedSystems(Enum):
+class SupportedSystems(StrEnum):
     DARWIN = "Darwin"
     LINUX = "Linux"
     WINDOWS = "Windows"
 
 
 # config.yaml `os` values are the lowercase platform.system() names
-OS_NAMES = frozenset(s.value.lower() for s in SupportedSystems)
+OS_NAMES = frozenset(s.lower() for s in SupportedSystems)
 # config.yaml `base` values: the directory a dst is relative to
 BASES = ("home", "documents", "local_app_data")
 # Keys a dotfiles / git_repos entry may have; anything else is most likely a typo
@@ -78,7 +78,7 @@ ENTRY_KEYS = frozenset({"name", "src", "dst", "os", "base", "stub"})
 
 # /etc/os-release ID values
 @unique
-class LinuxDistributions(Enum):
+class LinuxDistributions(StrEnum):
     UBUNTU = "ubuntu"
 
 
@@ -111,7 +111,7 @@ def go_tool_binary(pkg: str, system: str) -> str:
     parts = pkg.split("@", 1)[0].split("/")
     # go install drops a major version suffix: github.com/mikefarah/yq/v4 installs yq
     name = parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1]
-    return f"{name}.exe" if system == SupportedSystems.WINDOWS.value else name
+    return f"{name}.exe" if system == SupportedSystems.WINDOWS else name
 
 
 def go_bin_dir(go: str | None, home: Path) -> Path:
@@ -228,6 +228,17 @@ def fetch(url: str) -> bytes:
     return read()
 
 
+def font_asset(assets: dict[str, tuple[str, str]], name: str) -> tuple[str, str]:
+    """Download URL and sha256 digest of the nerd-fonts release archive for font name."""
+    archive = f"{name}.tar.xz"
+    if archive not in assets:
+        raise InstallerError(f"nerd-fonts release has no {archive}")
+    url, digest = assets[archive]
+    if not digest.startswith("sha256:"):
+        raise InstallerError(f"nerd-fonts release has no sha256 digest for {archive}")
+    return url, digest
+
+
 def extract_fonts(archive: bytes, dst: Path) -> None:
     # Extract into a sibling temp dir first so a failed run never looks installed
     tmp = dst.with_name(f".{dst.name}.tmp")
@@ -283,7 +294,7 @@ def unregister_windows_font(ttf: Path) -> None:
 
 
 def default_base_dirs(home: Path, system: str) -> dict[str, Path]:
-    if system != SupportedSystems.WINDOWS.value:
+    if system != SupportedSystems.WINDOWS:
         return {"home": home, "documents": home, "local_app_data": home / ".local/share"}
     return {
         "home": home,
@@ -481,17 +492,21 @@ class Installer:
         if not self.dry_run:
             path.write_text(GITCONFIG_LOCAL_TEMPLATE, encoding="utf-8")
 
+    def _font_dir(self) -> Path | None:
+        """Where Nerd Fonts go on this system; None, after saying why, where none are installed."""
+        if self.system == SupportedSystems.LINUX:
+            if is_wsl():
+                click.echo("skip fonts: WSL terminals use fonts installed on the Windows side")
+                return None
+            return self.home / ".local/share/fonts/NerdFonts"
+        if self.system == SupportedSystems.WINDOWS:
+            return self.base_dirs["local_app_data"] / "Microsoft/Windows/Fonts/NerdFonts"
+        click.echo("skip fonts: macOS fonts come from packages/Brewfile")
+        return None
+
     def install_fonts(self) -> None:
-        linux = self.system == SupportedSystems.LINUX.value
-        if linux and is_wsl():
-            click.echo("skip fonts: WSL terminals use fonts installed on the Windows side")
-            return
-        if linux:
-            font_dir = self.home / ".local/share/fonts/NerdFonts"
-        elif self.system == SupportedSystems.WINDOWS.value:
-            font_dir = self.base_dirs["local_app_data"] / "Microsoft/Windows/Fonts/NerdFonts"
-        else:
-            click.echo("skip fonts: macOS fonts come from packages/Brewfile")
+        font_dir = self._font_dir()
+        if font_dir is None:
             return
         names = self.config_mgr.nerd_fonts
         if not self.upgrade:
@@ -511,32 +526,29 @@ class Installer:
             if tag and installed == tag:
                 click.echo(f"skip {font_dir / name}: nerd-fonts {tag} already installed")
                 continue
-            archive = f"{name}.tar.xz"
-            click.echo(f"download nerd-fonts {archive} -> {font_dir / name}")
-            if self.dry_run:
-                continue
-            if archive not in assets:
-                raise InstallerError(f"nerd-fonts release has no {archive}")
-            url, digest = assets[archive]
-            if not digest.startswith("sha256:"):
-                raise InstallerError(f"nerd-fonts release has no sha256 digest for {archive}")
-            data = fetch(url)
-            if f"sha256:{hashlib.sha256(data).hexdigest()}" != digest:
-                raise InstallerError(f"sha256 mismatch for {archive}")
-            previous = set((font_dir / name).glob("*.ttf"))
-            extract_fonts(data, font_dir / name)
-            if not linux:
-                current = sorted((font_dir / name).glob("*.ttf"))
-                # a release may rename or drop files; their registry values would dangle
-                for ttf in sorted(previous.difference(current)):
-                    unregister_windows_font(ttf)
-                for ttf in current:
-                    register_windows_font(ttf)
-            # written last so a failed registration is retried by the next --upgrade
-            release_file.write_text(f"{tag}\n", encoding="utf-8")
+            click.echo(f"download nerd-fonts {name}.tar.xz -> {font_dir / name}")
+            if not self.dry_run:
+                url, digest = font_asset(assets, name)
+                self._install_font(font_dir / name, tag, fetch(url), digest)
 
-        if linux:
+        if self.system == SupportedSystems.LINUX:
             run(["fc-cache", "-f", str(font_dir)], dry_run=self.dry_run)
+
+    def _install_font(self, dst: Path, tag: str, archive: bytes, digest: str) -> None:
+        """Check archive against its sha256 digest, extract it to dst and register it on Windows."""
+        if f"sha256:{hashlib.sha256(archive).hexdigest()}" != digest:
+            raise InstallerError(f"sha256 mismatch for {dst.name}.tar.xz")
+        previous = set(dst.glob("*.ttf"))
+        extract_fonts(archive, dst)
+        if self.system == SupportedSystems.WINDOWS:
+            current = sorted(dst.glob("*.ttf"))
+            # a release may rename or drop files; their registry values would dangle
+            for ttf in sorted(previous.difference(current)):
+                unregister_windows_font(ttf)
+            for ttf in current:
+                register_windows_font(ttf)
+        # written last so a failed registration is retried by the next --upgrade
+        (dst / FONT_RELEASE_FILE).write_text(f"{tag}\n", encoding="utf-8")
 
     @staticmethod
     def _nerd_font_assets() -> tuple[str, dict[str, tuple[str, str]]]:
@@ -653,17 +665,17 @@ def check_supported() -> str:
     system = platform.system()
     click.echo(f"System is {system}")
 
-    if system not in {s.value for s in SupportedSystems}:
+    if system not in set(SupportedSystems):
         raise NotSupportError(f"does not support {system}")
 
-    if system == SupportedSystems.LINUX.value:
+    if system == SupportedSystems.LINUX:
         try:
             os_release = platform.freedesktop_os_release()
         except OSError as e:
             raise NotSupportError(f"cannot determine Linux distribution: {e}") from e
         distro_id = os_release.get("ID", "unknown")
         click.echo(f"Linux distribution is {distro_id}:{os_release.get('VERSION_ID', '')}")
-        if distro_id not in {d.value for d in LinuxDistributions}:
+        if distro_id not in set(LinuxDistributions):
             raise NotSupportError(f"does not support {distro_id}")
 
     return system
