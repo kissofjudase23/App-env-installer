@@ -17,7 +17,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1            # first run; l
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade   # also upgrade what is installed (make upgrade)
 ```
 
-`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions. It skips PowerShell 7 itself while any `pwsh` window is open, because its installer cannot replace a running `pwsh`; close them and run `winget upgrade Microsoft.PowerShell` from `cmd` or Windows PowerShell. It skips Windows Terminal while it runs, because its upgrade would close the terminal the installer runs in; on Windows 11 the Microsoft Store updates it, elsewhere close it and run `winget upgrade Microsoft.WindowsTerminal` from Windows PowerShell. It never upgrades GitHub Copilot CLI: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
+`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions:
+
+- **PowerShell 7** is skipped while any `pwsh` window is open, because its installer cannot replace a running `pwsh`. Close them and run `winget upgrade Microsoft.PowerShell` from `cmd` or Windows PowerShell.
+- **Windows Terminal** is skipped while it runs, because its upgrade would close the terminal the installer runs in. On Windows 11 the Microsoft Store updates it; elsewhere close it and run `winget upgrade Microsoft.WindowsTerminal` from Windows PowerShell.
+- **GitHub Copilot CLI** is never upgraded: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
 
 Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 

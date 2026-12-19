@@ -34,6 +34,12 @@ To test `install.py` without touching your real home directory:
 T=$(mktemp -d) && HOME=$T uv run install.py -d -y && ls -la $T; rm -rf $T
 ```
 
+To see which lines of `install.py` the tests miss (pytest-cov is fetched for this run only; it is not a project dependency):
+
+```bash
+uv run --with pytest-cov pytest tests/test_install.py --cov=install --cov-branch --cov-report=term-missing
+```
+
 Python deps and tool config live in [pyproject.toml](../pyproject.toml); `uv.lock` pins versions.
 
 ## CI
