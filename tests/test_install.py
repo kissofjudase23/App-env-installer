@@ -373,6 +373,10 @@ def test_config_defaults_missing_lists_to_empty(tmp_path):
         ({"dotfiles": [{**GITCONFIG_STUB, "os": []}]}, "os must be a non-empty list"),
         ({"dotfiles": [{**GITCONFIG_STUB, "base": "desktop"}]}, "base must be one of"),
         ({"dotfiles": [{**GITCONFIG_STUB, "stub": "zshrc"}]}, "stub must be a dotfile"),
+        ({"dotfiles": [{**GITCONFIG_STUB, "depth": 1}]}, "depth must be a git_repos entry's"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": 0}]}, "depth"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": "1"}]}, "depth"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": True}]}, "depth"),
         (
             {"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "stub": "gitconfig"}]},
             "stub must be a dotfile",
@@ -527,6 +531,24 @@ def test_clone_git_repos_runs_git_clone(tmp_path, home, commands):
     dst = str(home / "src/repo")
     assert commands == [["git", "clone", "--recurse-submodules", git_repos[0]["src"], dst]]
     assert (home / "src").is_dir()
+
+
+def test_clone_git_repos_clones_shallow_with_depth(tmp_path, home, commands):
+    git_repos = [{"src": "https://example.com/repo.git", "dst": "repo", "depth": 1}]
+    make_installer(tmp_path, home, git_repos=git_repos).clone_git_repos()
+
+    assert commands == [
+        [
+            "git",
+            "clone",
+            "--recurse-submodules",
+            "--depth",
+            "1",
+            "--shallow-submodules",
+            "https://example.com/repo.git",
+            str(home / "repo"),
+        ]
+    ]
 
 
 def test_clone_skips_existing_repo(tmp_path, home, commands):

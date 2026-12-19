@@ -5,6 +5,7 @@
 #   base: home (default) | documents (Windows known folder, follows OneDrive redirection)
 #         | local_app_data (Windows %LOCALAPPDATA%)
 #   stub: gitconfig | powershell | vim – write a file that includes src instead of a symlink
+#   depth: git_repos only – a shallow clone of the last N commits
 # Any other key is rejected (catches typos)
 
 git_repos:

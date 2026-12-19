@@ -21,6 +21,7 @@
 | `os`   | Subset of `[darwin, linux, windows]` the entry applies to; all when omitted                  |
 | `base` | `home` (default), `documents` (the Windows Documents folder) or `local_app_data` (`%LOCALAPPDATA%`); `dst` is relative to it |
 | `stub` | Dotfiles only: `gitconfig`, `powershell` or `vim` writes a file that includes `src` instead of a symlink |
+| `depth` | `git_repos` only: a positive integer N makes a shallow clone of the last N commits (oh-my-zsh uses 1, like its own installer) |
 
 Any other key is rejected, so a typo such as `oss:` fails before anything is installed.
 

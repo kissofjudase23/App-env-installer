@@ -73,7 +73,7 @@ OS_NAMES = frozenset(s.lower() for s in SupportedSystems)
 # config.yaml `base` values: the directory a dst is relative to
 BASES = ("home", "documents", "local_app_data")
 # Keys a dotfiles / git_repos entry may have; anything else is most likely a typo
-ENTRY_KEYS = frozenset({"name", "src", "dst", "os", "base", "stub"})
+ENTRY_KEYS = frozenset({"name", "src", "dst", "os", "base", "stub", "depth"})
 
 
 # /etc/os-release ID values
@@ -350,6 +350,10 @@ class ConfigMgr:
                     fail(f"{key} base must be one of {list(BASES)}: {entry}")
                 if "stub" in entry and (key != "dotfiles" or entry["stub"] not in STUBS):
                     fail(f"stub must be a dotfile with one of {sorted(STUBS)}: {entry}")
+                depth = entry.get("depth", 1)
+                # bool is an int too
+                if "depth" in entry and (key != "git_repos" or type(depth) is not int or depth < 1):
+                    fail(f"depth must be a git_repos entry's positive integer: {entry}")
 
                 claimed = dsts.setdefault((base, str(dst)), [])
                 if any(other & set(systems) for other in claimed):
@@ -420,20 +424,25 @@ class Installer:
         return self.base_dirs[entry.get("base", "home")] / entry["dst"]
 
     def clone_git_repos(self) -> None:
-        pairs = [(repo["src"], self._dst(repo)) for repo in self._entries("git_repos")]
+        repos = self._entries("git_repos")
+        pairs = [(repo["src"], self._dst(repo)) for repo in repos]
         if not pairs:
             click.echo(f"nothing to do: no git_repos for {self.system} in config.yaml")
             return
         if not self._confirm("Prepare to clone git repos", pairs):
             return
 
-        for src, dst in pairs:
+        for repo, (src, dst) in zip(repos, pairs, strict=True):
             if (dst / ".git").is_dir():
                 click.echo(f"skip {dst}: already cloned")
                 continue
             if not self.dry_run:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-            run(["git", "clone", "--recurse-submodules", src, str(dst)], dry_run=self.dry_run)
+            shallow = (
+                ["--depth", str(repo["depth"]), "--shallow-submodules"] if "depth" in repo else []
+            )
+            cmd = ["git", "clone", "--recurse-submodules", *shallow, src, str(dst)]
+            run(cmd, dry_run=self.dry_run)
 
     def link_dotfiles(self) -> None:
         entries = self._entries("dotfiles")
