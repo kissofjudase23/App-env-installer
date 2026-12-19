@@ -9,10 +9,12 @@
 # Any other key is rejected (catches typos)
 
 git_repos:
+  # Shallow, like oh-my-zsh's own installer; `omz update` pulls from there
   - {name: "oh-my-zsh",
      src: "https://github.com/ohmyzsh/ohmyzsh.git",
      dst:  ".oh-my-zsh",
-     os: [darwin, linux]}
+     os: [darwin, linux],
+     depth: 1}
 
 dotfiles:
   - {name: "vimrc",
