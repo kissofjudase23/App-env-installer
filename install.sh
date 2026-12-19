@@ -288,6 +288,10 @@ function install_pkgs_for_ubuntu() {
     echo "Installing apt packages for Ubuntu..."
 
     add_gh_apt_repo
+    # One apt-get update for both: install_cloud_pkgs_for_ubuntu installs from these repos later
+    if ((CLOUD == 1)); then
+        add_cloud_apt_repos
+    fi
     sudo apt-get update -y
     apt_install packages/apt-packages.txt
 
@@ -411,7 +415,7 @@ function install_neovim_for_ubuntu() {
     sudo ln -sf "${NVIM_ROOT}/bin/nvim" "${RELEASE_BIN_DIR}/nvim"
 }
 
-function install_cloud_pkgs_for_ubuntu() {
+function add_cloud_apt_repos() {
     echo "Adding the Azure CLI, Google Cloud CLI and HashiCorp apt repos..."
     local azure="https://packages.microsoft.com/repos/azure-cli"
     local hashicorp="https://apt.releases.hashicorp.com"
@@ -423,7 +427,10 @@ function install_cloud_pkgs_for_ubuntu() {
     add_apt_repo google-cloud-sdk cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg \
         "https://packages.cloud.google.com/apt cloud-sdk main"
     add_apt_repo hashicorp hashicorp.asc "${hashicorp}/gpg" "${hashicorp} ${hashicorp_suite} main"
-    sudo apt-get update -y
+}
+
+# install_pkgs_for_ubuntu added their apt repos (add_cloud_apt_repos) before its apt-get update
+function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
 
@@ -590,8 +597,12 @@ function plan_steps() {
             )
             ;;
         Linux)
+            local apt="apt packages and uv"
+            if ((CLOUD == 1)); then
+                apt+=" (adds the cloud apt repos)"
+            fi
             STEPS=(
-                "install_pkgs_for_ubuntu|${missing} apt packages and uv"
+                "install_pkgs_for_ubuntu|${missing} ${apt}"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
                 "start_go_tools|${go_tools}"

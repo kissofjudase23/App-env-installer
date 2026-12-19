@@ -691,6 +691,7 @@ source "$1"
 cd "$(dirname "$1")"
 shift
 add_gh_apt_repo() { :; }
+add_cloud_apt_repos() { echo "cloud apt repos"; }
 sudo() { echo "sudo $*"; }
 parse_args "$@"
 install_pkgs_for_ubuntu
@@ -730,6 +731,16 @@ def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, expe
     ], result.stderr
 
 
+def test_install_pkgs_for_ubuntu_adds_the_cloud_repos_before_its_update(home):
+    # --cloud needs no second apt-get update
+    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "--cloud")
+    assert result.stdout.splitlines()[:3] == [
+        "Installing apt packages for Ubuntu...",
+        "cloud apt repos",
+        "sudo apt-get update -y",
+    ], result.stderr
+
+
 UBUNTU_CLOUD_PKGS_SCRIPT = """
 source "$1"
 cd "$(dirname "$1")"
@@ -738,6 +749,7 @@ apt_suite() { echo S; }
 add_apt_repo() { echo "repo $1 $2 $3 | $4"; }
 sudo() { echo "sudo $*"; }
 parse_args "$@"
+add_cloud_apt_repos
 install_cloud_pkgs_for_ubuntu
 """
 
@@ -759,7 +771,7 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
         "repo google-cloud-sdk cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg"
         " | https://packages.cloud.google.com/apt cloud-sdk main",
         f"repo hashicorp hashicorp.asc {hashicorp}/gpg | {hashicorp} S main",
-        "sudo apt-get update -y",
+        # no apt-get update of its own: install_pkgs_for_ubuntu ran it after adding the repos
         f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags} {' '.join(packages)}",
     ], result.stderr
 
