@@ -39,15 +39,17 @@ def home(tmp_path: Path) -> Path:
     return path
 
 
-# Shared by the pwsh runs of one xdist worker; by default it lives under each test's fresh HOME
-# (or the real %LOCALAPPDATA%), so pwsh would rebuild it on every start
+# Outside Windows, pwsh keeps its module analysis cache under ~/.cache, i.e. under each test's
+# fresh HOME, and would rebuild it on every start; the pwsh runs of one xdist worker share this
+# one instead. Windows keeps it in %LOCALAPPDATA%, which the tests leave alone, so it is shared.
 MODULE_ANALYSIS_CACHE: Path | None = None
 
 
 @pytest.fixture(scope="session", autouse=True)
 def module_analysis_cache(tmp_path_factory):
     global MODULE_ANALYSIS_CACHE
-    MODULE_ANALYSIS_CACHE = tmp_path_factory.mktemp("pwsh") / "ModuleAnalysisCache"
+    if os.name != "nt":
+        MODULE_ANALYSIS_CACHE = tmp_path_factory.mktemp("pwsh") / "ModuleAnalysisCache"
 
 
 def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.CompletedProcess:
@@ -59,11 +61,12 @@ def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.
         "HOME": str(home),
         "USERPROFILE": str(home),
         "PATH": path if path is not None else os.environ["PATH"],
-        "PSModuleAnalysisCachePath": str(MODULE_ANALYSIS_CACHE),
         # pwsh would otherwise send telemetry when it starts; tests stay offline
         "POWERSHELL_TELEMETRY_OPTOUT": "1",
         "POWERSHELL_UPDATECHECK": "Off",
     }
+    if MODULE_ANALYSIS_CACHE is not None:
+        env["PSModuleAnalysisCachePath"] = str(MODULE_ANALYSIS_CACHE)
     proxy_vars = ("USE_CORP_PROXY", "CORP_PROXY_URL", "CORP_NO_PROXY")
     for name in (*proxy_vars, "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
         env.pop(name, None)
