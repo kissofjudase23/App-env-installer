@@ -58,7 +58,7 @@ Both scripts:
   - Skips correct links/stubs and replaces other symlinks. Anything else, including an outdated stub, is backed up to `<dst>.bak.<YYYYmmddHHMMSS>`, which `--dry-run` reports too.
   - `base: documents` resolves the Windows Documents known folder (`windows_documents`, follows OneDrive redirection); `base: local_app_data` is `%LOCALAPPDATA%`.
 - `ensure_gitconfig_local` – creates a commented placeholder `~/.gitconfig.local` (never overwrites).
-- `install_fonts` – the `nerd_fonts` archives of the latest ryanoasis/nerd-fonts release (sha256 digest checked, `.ttf` only), downloaded side by side, then installed in config order:
+- `install_fonts` – the `nerd_fonts` archives of the latest ryanoasis/nerd-fonts release (sha256 digest checked, `.ttf` only):
   - Linux: `~/.local/share/fonts/NerdFonts/<name>`, then `fc-cache` (skipped on WSL).
   - Windows: `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts\<name>`, registered under HKCU (`register_windows_font`; values of files a newer release dropped are removed).
   - macOS fonts come from `packages/Brewfile`.
