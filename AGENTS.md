@@ -171,7 +171,7 @@ Never run `install.sh`, `install.ps1`, `make install` or `make upgrade` for test
     - install-macos: `install.sh --cloud`, then `--upgrade --cloud`, on a macOS runner.
     - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud` and `make check`, on a Windows runner.
   - They run weekly, and on push to `master` / PRs only when their `paths` filters match. Keep each workflow's `paths: &paths` list (reused by `pull_request` through the anchor) in sync with the files that affect installation or its Verify step; files that only affect tests or linting stay out, since ci.yml checks them on every push.
-  - `cancel-in-progress` applies to pull requests only, so a push to `master` never cancels the weekly run.
+  - Their `cancel-in-progress` applies to pull requests only, so a push to `master` never cancels the weekly run. ci.yml cancels any older run of the same ref, `workflow_dispatch` ones too.
   - Actions are pinned by commit SHA with a version comment.
 - Commit messages (all agents): follow [.github/instructions/copilot-commit-message-instructions.md](.github/instructions/copilot-commit-message-instructions.md).
 
