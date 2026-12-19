@@ -169,12 +169,25 @@ function github_api() {
     fi
 }
 
+# Latest release JSON of GitHub repo $1, asked for once per run: with --upgrade, an outdated
+# tool's release_is_latest and its download read the same release. A file, since $(...) is a
+# subshell whose variables never reach the next call.
+function github_latest_release() {
+    local cache="${WORK_DIR}/releases/${1//\//_}.json"
+    if [ ! -f "${cache}" ]; then
+        mkdir -p "${cache%/*}"
+        github_api "repos/$1/releases/latest" > "${cache}.part" || return 1
+        mv "${cache}.part" "${cache}"
+    fi
+    cat "${cache}"
+}
+
 # Download the latest release asset of GitHub repo $1 whose name matches regex $2 to file $3,
 # verified against the sha256 digest GitHub publishes; sets RELEASE_TAG.
 # Call it directly, not in $(...), so RELEASE_TAG reaches the caller.
 function github_release_asset() {
     local repo="$1" pattern="$2" out="$3" release asset digest
-    release="$(github_api "repos/${repo}/releases/latest")" || return 1
+    release="$(github_latest_release "${repo}")" || return 1
     asset="$(jq -c --arg p "${pattern}" '[.assets[] | select(.name | test($p))] | first // empty' <<< "${release}")"
     if [ -z "${asset}" ]; then
         echo "Error: No ${repo} release asset matches ${pattern}" >&2
@@ -193,7 +206,7 @@ function github_release_asset() {
 }
 
 function github_latest_tag() {
-    github_api "repos/$1/releases/latest" | jq -r '.tag_name'
+    github_latest_release "$1" | jq -r '.tag_name'
 }
 
 # Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,
@@ -288,6 +301,10 @@ function install_pkgs_for_ubuntu() {
     echo "Installing apt packages for Ubuntu..."
 
     add_gh_apt_repo
+    # One apt-get update for both: install_cloud_pkgs_for_ubuntu installs from these repos later
+    if ((CLOUD == 1)); then
+        add_cloud_apt_repos
+    fi
     sudo apt-get update -y
     apt_install packages/apt-packages.txt
 
@@ -411,7 +428,7 @@ function install_neovim_for_ubuntu() {
     sudo ln -sf "${NVIM_ROOT}/bin/nvim" "${RELEASE_BIN_DIR}/nvim"
 }
 
-function install_cloud_pkgs_for_ubuntu() {
+function add_cloud_apt_repos() {
     echo "Adding the Azure CLI, Google Cloud CLI and HashiCorp apt repos..."
     local azure="https://packages.microsoft.com/repos/azure-cli"
     local hashicorp="https://apt.releases.hashicorp.com"
@@ -423,7 +440,10 @@ function install_cloud_pkgs_for_ubuntu() {
     add_apt_repo google-cloud-sdk cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg \
         "https://packages.cloud.google.com/apt cloud-sdk main"
     add_apt_repo hashicorp hashicorp.asc "${hashicorp}/gpg" "${hashicorp} ${hashicorp_suite} main"
-    sudo apt-get update -y
+}
+
+# install_pkgs_for_ubuntu added their apt repos (add_cloud_apt_repos) before its apt-get update
+function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
 
@@ -590,8 +610,12 @@ function plan_steps() {
             )
             ;;
         Linux)
+            local apt="apt packages and uv"
+            if ((CLOUD == 1)); then
+                apt+=" (adds the cloud apt repos)"
+            fi
             STEPS=(
-                "install_pkgs_for_ubuntu|${missing} apt packages and uv"
+                "install_pkgs_for_ubuntu|${missing} ${apt}"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
                 "start_go_tools|${go_tools}"

@@ -280,12 +280,38 @@ def test_ubuntu_arch_rejects_unknown_machine(home):
     assert "Unsupported architecture for go: riscv64" in result.stderr
 
 
+# github_api serves release JSON $2 and counts its calls; the tag is asked for, then the asset,
+# like release_is_latest and install_github_binary do for an outdated tool with --upgrade
+RELEASE_CACHE_SCRIPT = """
+source "$1"
+WORK_DIR="$(mktemp -d)"
+github_api() {
+    echo "$1" >> "${WORK_DIR}/calls"
+    printf '{"tag_name": "v%s", "assets": []}' "$(wc -l < "${WORK_DIR}/calls" | tr -d ' ')"
+}
+echo "$(github_latest_tag o/r) $(github_latest_tag o/r) $(github_latest_tag o/other)"
+cat "${WORK_DIR}/calls"
+"""
+
+
+def test_github_latest_release_asks_once_per_repo(home):
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    result = run_install_sh(RELEASE_CACHE_SCRIPT, home)
+    assert result.stdout.splitlines() == [
+        "v1 v1 v2",
+        "repos/o/r/releases/latest",
+        "repos/o/other/releases/latest",
+    ], result.stderr
+
+
 # github_api serves release JSON $2; curl writes $3 to its -o file instead of downloading.
 # release_json, not release: github_release_asset has a local release that would shadow it.
 RELEASE_ASSET_SCRIPT = """
 source "$1"
 release_json="$2"
 payload="$3"
+WORK_DIR="$(mktemp -d)"
 github_api() { printf '%s' "${release_json}"; }
 curl() {
     while (($# > 1)); do
@@ -691,6 +717,7 @@ source "$1"
 cd "$(dirname "$1")"
 shift
 add_gh_apt_repo() { :; }
+add_cloud_apt_repos() { echo "cloud apt repos"; }
 sudo() { echo "sudo $*"; }
 parse_args "$@"
 install_pkgs_for_ubuntu
@@ -730,6 +757,16 @@ def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, expe
     ], result.stderr
 
 
+def test_install_pkgs_for_ubuntu_adds_the_cloud_repos_before_its_update(home):
+    # --cloud needs no second apt-get update
+    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "--cloud")
+    assert result.stdout.splitlines()[:3] == [
+        "Installing apt packages for Ubuntu...",
+        "cloud apt repos",
+        "sudo apt-get update -y",
+    ], result.stderr
+
+
 UBUNTU_CLOUD_PKGS_SCRIPT = """
 source "$1"
 cd "$(dirname "$1")"
@@ -738,6 +775,7 @@ apt_suite() { echo S; }
 add_apt_repo() { echo "repo $1 $2 $3 | $4"; }
 sudo() { echo "sudo $*"; }
 parse_args "$@"
+add_cloud_apt_repos
 install_cloud_pkgs_for_ubuntu
 """
 
@@ -759,7 +797,7 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
         "repo google-cloud-sdk cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg"
         " | https://packages.cloud.google.com/apt cloud-sdk main",
         f"repo hashicorp hashicorp.asc {hashicorp}/gpg | {hashicorp} S main",
-        "sudo apt-get update -y",
+        # no apt-get update of its own: install_pkgs_for_ubuntu ran it after adding the repos
         f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags} {' '.join(packages)}",
     ], result.stderr
 

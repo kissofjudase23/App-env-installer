@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import types
 import urllib.error
 from pathlib import Path
@@ -373,6 +374,10 @@ def test_config_defaults_missing_lists_to_empty(tmp_path):
         ({"dotfiles": [{**GITCONFIG_STUB, "os": []}]}, "os must be a non-empty list"),
         ({"dotfiles": [{**GITCONFIG_STUB, "base": "desktop"}]}, "base must be one of"),
         ({"dotfiles": [{**GITCONFIG_STUB, "stub": "zshrc"}]}, "stub must be a dotfile"),
+        ({"dotfiles": [{**GITCONFIG_STUB, "depth": 1}]}, "depth must be a git_repos entry's"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": 0}]}, "depth"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": "1"}]}, "depth"),
+        ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": True}]}, "depth"),
         (
             {"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "stub": "gitconfig"}]},
             "stub must be a dotfile",
@@ -527,6 +532,24 @@ def test_clone_git_repos_runs_git_clone(tmp_path, home, commands):
     dst = str(home / "src/repo")
     assert commands == [["git", "clone", "--recurse-submodules", git_repos[0]["src"], dst]]
     assert (home / "src").is_dir()
+
+
+def test_clone_git_repos_clones_shallow_with_depth(tmp_path, home, commands):
+    git_repos = [{"src": "https://example.com/repo.git", "dst": "repo", "depth": 1}]
+    make_installer(tmp_path, home, git_repos=git_repos).clone_git_repos()
+
+    assert commands == [
+        [
+            "git",
+            "clone",
+            "--recurse-submodules",
+            "--depth",
+            "1",
+            "--shallow-submodules",
+            "https://example.com/repo.git",
+            str(home / "repo"),
+        ]
+    ]
 
 
 def test_clone_skips_existing_repo(tmp_path, home, commands):
@@ -1088,6 +1111,29 @@ def test_install_fonts_failed_registration_is_retried(
     # .release is written last; without it the next --upgrade retries the font
     font_dir = home / "AppData/Local/Microsoft/Windows/Fonts/NerdFonts/Meslo"
     assert not (font_dir / ".release").exists()
+
+
+def test_install_fonts_downloads_side_by_side(tmp_path, home, nerd_fonts_release, monkeypatch):
+    archives, _, _ = nerd_fonts_release
+    for name in ("Meslo", "Mononoki"):
+        archives[f"{name}.tar.xz"] = make_font_archive({f"{name}.ttf": b"font"})
+    fake_fetch = install.fetch
+    # Each archive download waits until both have started
+    both_started = threading.Barrier(2, timeout=5)
+
+    def fetch(url):
+        if url.endswith(".tar.xz"):
+            both_started.wait()
+        return fake_fetch(url)
+
+    monkeypatch.setattr(install, "fetch", fetch)
+    make_installer(tmp_path, home, system="Linux", nerd_fonts=["Meslo", "Mononoki"]).install_fonts()
+
+    fonts = home / ".local/share/fonts/NerdFonts"
+    assert sorted(p.relative_to(fonts).as_posix() for p in fonts.rglob("*.ttf")) == [
+        "Meslo/Meslo.ttf",
+        "Mononoki/Mononoki.ttf",
+    ]
 
 
 def test_install_fonts_skips_wsl(tmp_path, home, nerd_fonts_release, monkeypatch):
