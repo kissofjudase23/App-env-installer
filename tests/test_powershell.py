@@ -86,6 +86,11 @@ def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.
     return result
 
 
+# The elements of a PowerShell array literal: 'a', 'b'
+def ps_list(names: list[str]) -> str:
+    return ", ".join(f"'{name}'" for name in names)
+
+
 @pytest.mark.parametrize("proxy", [False, True], ids=["plain", "proxy"])
 def test_profile_prints_nothing(home, proxy):
     if proxy:
@@ -211,6 +216,41 @@ def test_install_ps1_dot_source_does_not_run_main(home):
     assert (result.returncode, result.stdout.strip()) == (0, "True"), result.stderr
 
 
+@pytest.mark.parametrize("code", [0, 3])
+def test_install_ps1_invoke_native_fails_on_a_non_zero_exit_code(home, code):
+    # Like bash's set -e: a failing native command must stop the script
+    native, args = (
+        ("cmd", ["/c", f"exit {code}"]) if os.name == "nt" else ("sh", ["-c", f"exit {code}"])
+    )
+    script = f". '{INSTALL_PS1}'; Invoke-Native {native} @({ps_list(args)}) 6>&1; 'after'"
+    result = run_pwsh(script, home)
+    if code == 0:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [f"> {native} {' '.join(args)}", "after"]
+    else:
+        assert result.returncode != 0
+        assert "after" not in result.stdout
+        assert "failed with exit code 3" in result.stderr
+
+
+def test_install_ps1_help_prints_usage_only(home):
+    # No PATH: -Help must not reach winget or anything else
+    result = run_pwsh(f". '{INSTALL_PS1}'; Main -Help", home, path="")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        "Usage: powershell -ExecutionPolicy Bypass -File .\\install.ps1"
+    )
+    assert "==>" not in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="checks the refusal outside Windows")
+def test_install_ps1_refuses_to_run_outside_windows(home):
+    result = run_pwsh(f". '{INSTALL_PS1}'; Assert-Windows; 'after'", home)
+    assert result.returncode != 0
+    assert "after" not in result.stdout
+    assert "install.ps1 supports Windows only" in result.stderr
+
+
 # Invoke-Native is replaced by a recorder that prints each winget import and its package IDs;
 # Get-WingetUpgradeSkip is pinned (from the IDs it is given), so running processes do not matter
 WINGET_SCRIPT = """
@@ -320,10 +360,6 @@ function Get-Process {{
 Get-WingetUpgradeSkip -Ids @({ids}) 6>&1
 """
 MAIN_IDS = ["Git.Git", "Microsoft.PowerShell", "Microsoft.WindowsTerminal", "GitHub.Copilot"]
-
-
-def ps_list(names: list[str]) -> str:
-    return ", ".join(f"'{name}'" for name in names)
 
 
 @pytest.mark.parametrize(

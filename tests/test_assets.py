@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -40,3 +41,57 @@ def test_tmux_conf_parses():
     finally:
         run([tmux, "-L", socket, "kill-server"])
     assert (result.returncode, result.stderr) == (0, ""), result.stderr
+
+
+# vim-plug stand-in: the real one is downloaded on the first launch, which tests must not do
+PLUG_STUB = """\
+function! plug#begin(...) abort
+endfunction
+function! plug#end() abort
+endfunction
+command! -nargs=+ -bar Plug :
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows nvim is checked by install-windows.yml"
+)
+@pytest.mark.parametrize("editor", ["vim", "nvim"])
+def test_vimrc_loads_without_errors(tmp_path, editor):
+    exe = shutil.which(editor)
+    if exe is None:
+        pytest.skip(f"{editor} is not installed")
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    # Where the vimrc looks for plug.vim: ~/.vim/autoload (vim), stdpath('data') (nvim)
+    for autoload in (home / ".vim/autoload", data / "nvim/site/autoload"):
+        autoload.mkdir(parents=True)
+        (autoload / "plug.vim").write_text(PLUG_STUB)
+    # A curl that fails, so a stub in the wrong place shows up as an error, not a download
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text("#!/bin/sh\nexit 1\n")
+    (bin_dir / "curl").chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
+        "TERM": "dumb",
+        **{f"XDG_{d}_HOME": str(tmp_path / d.lower()) for d in ("CONFIG", "STATE", "CACHE")},
+        "XDG_DATA_HOME": str(data),
+    }
+    vimrc = str(ASSETS / "editor/vimrc.vim")
+    # vim -es exits 1 on an error; nvim prints errors to stderr and still exits 0
+    if editor == "vim":
+        cmd = [exe, "-N", "-u", vimrc, "-i", "NONE", "-es", "-c", "qa!"]
+    else:
+        cmd = [exe, "--headless", "-u", vimrc, "-i", "NONE", "+qa"]
+    result = subprocess.run(
+        cmd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), result.stderr

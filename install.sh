@@ -22,6 +22,8 @@ GO_TOOLS_LOG=""
 
 # Minimum versions and install locations
 UBUNTU_MIN_VERSION="24.04"
+# Read by detect_os; tests point it at a fixture
+OS_RELEASE="/etc/os-release"
 # Suite for vendor apt repos that have not published this Ubuntu's codename yet
 APT_SUITE_FALLBACK="noble"
 AWS_CLI_ROOT="/usr/local/aws-cli"
@@ -130,12 +132,12 @@ function detect_os() {
             OS_LABEL="macOS"
             ;;
         Linux)
-            if [ ! -f /etc/os-release ]; then
+            if [ ! -f "${OS_RELEASE}" ]; then
                 echo "Error: Cannot determine Linux distribution" >&2
                 exit 1
             fi
-            # shellcheck disable=SC1091
-            . /etc/os-release
+            # shellcheck source=/dev/null
+            . "${OS_RELEASE}"
             if [ "${ID:-}" != "ubuntu" ]; then
                 echo "Error: Unsupported Linux distribution: ${ID:-unknown}" >&2
                 exit 1

@@ -1,9 +1,12 @@
 import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -26,20 +29,28 @@ def home(tmp_path: Path) -> Path:
     path = tmp_path / "home"
     path.mkdir()
     (path / ".assets").symlink_to(ROOT / "assets")
-    for name, src in {".bashrc": "bashrc.sh", ".bash_profile": "bash_profile.sh"}.items():
+    rc_files = {".bashrc": "bashrc.sh", ".bash_profile": "bash_profile.sh", ".zshrc": "zshrc.zsh"}
+    for name, src in rc_files.items():
         (path / name).symlink_to(SHELL_DIR / src)
     return path
 
 
 def run_shell(
-    shell: str, script: str, home: Path, *args: str, env: dict[str, str] | None = None
+    shell: str,
+    script: str,
+    home: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    interactive: bool = False,
 ) -> subprocess.CompletedProcess:
     if shutil.which(shell) is None:
         pytest.skip(f"{shell} is not installed")
     env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color", **(env or {})}
+    *cmd, flag = SHELLS[shell]
     return subprocess.run(
-        [*SHELLS[shell], script, shell, *args],
+        [*cmd, *(["-i"] if interactive else []), flag, script, shell, *args],
         env=env,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=60,
@@ -153,6 +164,45 @@ def test_non_interactive_bash_login_prints_nothing(home):
     # ssh host cmd / scp: bash_profile -> bashrc -> common.sh must stay silent
     result = run_shell("bash", "source ~/.bash_profile; declare -F", home)
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+
+# What bash -i prints on its own when stdin is not a terminal
+JOB_CONTROL_WARNINGS = ("bash: cannot set terminal process group", "bash: no job control")
+
+
+def test_interactive_bashrc_prints_nothing_and_cleans_up(home):
+    # The interactive part sets up the prompt and the tool integrations that are installed here
+    script = """
+source ~/.bashrc
+for f in alias_setting common_bash_setting darwin_bash_setting linux_bash_setting; do
+    if declare -F "$f" > /dev/null; then echo "$f left defined"; fi
+done
+alias ll > /dev/null || echo "ll alias missing"
+[[ -n "${PROMPT_COMMAND:-}" ]] || echo "PROMPT_COMMAND not set"
+"""
+    result = run_shell("bash", script, home, interactive=True)
+    stderr = [
+        line for line in result.stderr.splitlines() if not line.startswith(JOB_CONTROL_WARNINGS)
+    ]
+    assert (result.returncode, result.stdout, stderr) == (0, "", [])
+
+
+# oh-my-zsh stand-in that defines its own ll, like the real one
+FAKE_OH_MY_ZSH = "alias ll='omz-ll'\n"
+
+
+@pytest.mark.parametrize("oh_my_zsh", [False, True], ids=["without-oh-my-zsh", "with-oh-my-zsh"])
+def test_zshrc_prints_nothing_and_reapplies_aliases(home, oh_my_zsh):
+    if oh_my_zsh:
+        (home / ".oh-my-zsh").mkdir()
+        (home / ".oh-my-zsh/oh-my-zsh.sh").write_text(FAKE_OH_MY_ZSH)
+    script = 'source ~/.zshrc; print -r -- "$+functions[alias_setting]" "$aliases[ll]"'
+    result = run_shell("zsh", script, home)
+    assert (result.returncode, result.stderr) == (0, ""), result.stderr
+    # alias_setting ran after oh-my-zsh, so common.sh's ll wins, and was then unset
+    defined, ll = result.stdout.rstrip("\n").split(" ", 1)
+    assert defined == "0"
+    assert ll.startswith(("ls ", "eza ")), ll
 
 
 # install.sh only runs main when executed, so sourcing it exposes its functions
@@ -311,6 +361,42 @@ def test_parse_args_rejects_unknown_argument(home):
     assert result.stderr.startswith("Error: Unknown argument: --bogus\nUsage:")
 
 
+# uname reports $2; /etc/os-release is the fixture file $3
+DETECT_OS_SCRIPT = """
+source "$1"
+os="$2"
+OS_RELEASE="$3"
+uname() { echo "${os}"; }
+detect_os
+echo "${DETECTED_OS}|${OS_LABEL}"
+"""
+
+
+@pytest.mark.parametrize(
+    ("os_name", "os_release", "expected", "error"),
+    [
+        ("Darwin", None, "Darwin|macOS", None),
+        ("Linux", 'ID=ubuntu\nVERSION_ID="24.04"\n', "Linux|Ubuntu 24.04", None),
+        ("Linux", 'ID=ubuntu\nVERSION_ID="26.04"\n', "Linux|Ubuntu 26.04", None),
+        ("Linux", 'ID=ubuntu\nVERSION_ID="22.04"\n', None, "Unsupported Ubuntu 22.04: 24.04 or"),
+        ("Linux", 'ID=debian\nVERSION_ID="13"\n', None, "Unsupported Linux distribution: debian"),
+        ("Linux", None, None, "Cannot determine Linux distribution"),
+        ("FreeBSD", None, None, "Unsupported OS: FreeBSD"),
+    ],
+    ids=["macos", "ubuntu-24.04", "ubuntu-26.04", "ubuntu-22.04", "debian", "no-os-release", "bsd"],
+)
+def test_detect_os(tmp_path, home, os_name, os_release, expected, error):
+    path = tmp_path / "os-release"
+    if os_release is not None:
+        path.write_text(os_release)
+    result = run_install_sh(DETECT_OS_SCRIPT, home, os_name, str(path))
+    if error is None:
+        assert (result.returncode, result.stdout) == (0, f"{expected}\n"), result.stderr
+    else:
+        assert (result.returncode, result.stdout) == (1, "")
+        assert f"Error: {error}" in result.stderr
+
+
 # Stubs replace downloads and sudo; PATH holds only the coreutils the checks need.
 # fzf, delta (say, apt's) and nvim exist as stub functions; eza, delta and starship count as
 # installed only when RELEASE_BIN_DIR has them. The latest release of every tool is v9.9.9.
@@ -347,13 +433,20 @@ VERSION_OUTPUT = {
 }
 
 
-@pytest.fixture
-def coreutils_path(tmp_path: Path) -> str:
+def tool_path(tmp_path: Path, *tools: str) -> str:
+    """A PATH holding only links to tools, so nothing else installed here (go, fd, ...) is found."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("sort", "head", "cut"):
+    for tool in tools:
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} is not installed")
         (bin_dir / tool).symlink_to(shutil.which(tool))
     return str(bin_dir)
+
+
+@pytest.fixture
+def coreutils_path(tmp_path: Path) -> str:
+    return tool_path(tmp_path, "sort", "head", "cut")
 
 
 @pytest.mark.parametrize(
@@ -761,6 +854,138 @@ def test_install_aws_cli_for_ubuntu(tmp_path, home, installed, args, installs):
         else [f"AWS CLI {KEEP}"]
     )
     assert result.stdout.splitlines() == expected, result.stderr
+
+
+# go reports version $3 when $3 is set, else it is missing (PATH holds only tools $2); curl
+# serves go1.99.1 as the latest version, the download index $4 and the tarball content $5
+GO_BOOTSTRAP_SCRIPT = """
+source "$1"
+PATH="$2"
+go_version="$3"
+dl_json="$4"
+payload="$5"
+WORK_DIR="$(mktemp -d)"
+GO_ROOT=/nonexistent/go
+ubuntu_arch() { echo amd64; }
+if [[ -n "${go_version}" ]]; then go() { echo "${go_version}"; }; fi
+curl() {
+    local url="${*: -1}" out=""
+    while (($# > 1)); do
+        if [[ "$1" == -o ]]; then out="$2"; fi
+        shift
+    done
+    case "${url}" in
+        *VERSION*) printf 'go1.99.1\\ntime 2026-01-01T00:00:00Z\\n' ;;
+        *mode=json) printf '%s' "${dl_json}" ;;
+        *) printf '%s' "${payload}" > "${out}" ;;
+    esac
+}
+sudo() { echo "sudo $*"; }
+install_go_for_ubuntu
+"""
+GO_TARBALL = "go1.99.1.linux-amd64.tar.gz"
+
+
+def go_download_index(digest: str | None) -> str:
+    files = [{"filename": "go1.99.1.linux-arm64.tar.gz", "sha256": "0" * 64}]
+    if digest is not None:
+        files.append({"filename": GO_TARBALL, "sha256": digest})
+    return json.dumps([{"version": "go1.99.1", "files": files}])
+
+
+@pytest.mark.parametrize(
+    ("go_version", "digest", "outcome"),
+    [
+        ("go1.25.3", PAYLOAD_DIGEST, "skip"),
+        ("go1.20.14", PAYLOAD_DIGEST, "install"),
+        ("", PAYLOAD_DIGEST, "install"),
+        ("", None, "no-checksum"),
+        ("", f"sha256:{'0' * 64}", "mismatch"),
+    ],
+    ids=["recent", "too-old", "missing", "no-checksum", "checksum-mismatch"],
+)
+def test_install_go_for_ubuntu_verifies_the_tarball(tmp_path, home, go_version, digest, outcome):
+    path = tool_path(tmp_path, "sort", "head", "jq", "mktemp", "sha256sum", "dirname")
+    index = go_download_index(digest and digest.removeprefix("sha256:"))
+    result = run_install_sh(GO_BOOTSTRAP_SCRIPT, home, path, go_version, index, PAYLOAD)
+    lines = result.stdout.splitlines()
+    if outcome == "skip":
+        assert (result.returncode, lines) == (0, [f"Go {go_version} found, skip bootstrap"])
+    elif outcome == "install":
+        assert result.returncode == 0, result.stderr
+        assert lines[0] == "Installing go1.99.1 to /nonexistent/go..."
+        assert lines[1].endswith(f"/{GO_TARBALL}: OK")
+        assert lines[2] == "sudo rm -rf /nonexistent/go"
+        assert re.fullmatch(
+            rf"sudo tar -C /nonexistent -xzf /\S+/{re.escape(GO_TARBALL)}", lines[3]
+        )
+    else:
+        assert result.returncode != 0
+        # nothing replaces /usr/local/go unless the tarball is verified
+        assert not any(line.startswith("sudo") for line in lines)
+        if outcome == "no-checksum":
+            assert f"Error: Cannot find checksum for {GO_TARBALL}" in result.stderr
+
+
+# github_release_asset copies the tarball $2 in place of the download; sudo echoes
+INSTALL_BINARY_SCRIPT = """
+source "$1"
+tarball="$2"
+WORK_DIR="$(mktemp -d)"
+github_release_asset() { cp "${tarball}" "$3"; RELEASE_TAG=v1.0.0; }
+sudo() { echo "sudo $*"; }
+install_github_binary o/tool '^tool-.*\\.tar\\.gz$' tool
+"""
+
+
+def test_install_github_binary_installs_the_file_named_after_the_tool(tmp_path, home):
+    # Like many release archives, the top directory has the tool's name too; find lists it first
+    tarball = tmp_path / "tool.tar.gz"
+    with tarfile.open(tarball, "w:gz") as tar:
+        for name, data in {"tool/doc/tool.1": b"", "tool/tool": b"x"}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    result = run_install_sh(INSTALL_BINARY_SCRIPT, home, str(tarball))
+    lines = result.stdout.splitlines()
+    assert lines[0] == "Installing tool v1.0.0 to /usr/local/bin...", result.stderr
+    assert re.fullmatch(r"sudo install -m 0755 /\S+/tool/tool /usr/local/bin/tool", lines[1])
+    assert len(lines) == 2
+
+
+LINK_RENAMED_SCRIPT = """
+source "$1"
+PATH="$2"
+sudo() { echo "sudo $*"; }
+link_debian_renamed_tools
+"""
+
+
+@pytest.mark.parametrize(
+    ("tools", "expected"),
+    [
+        (
+            ["fdfind", "batcat"],
+            [
+                "Linking /usr/local/bin/fd to fdfind...",
+                "sudo ln -sf {bin}/fdfind /usr/local/bin/fd",
+                "Linking /usr/local/bin/bat to batcat...",
+                "sudo ln -sf {bin}/batcat /usr/local/bin/bat",
+            ],
+        ),
+        (["fd", "fdfind", "bat"], ["fd found, skip link", "bat found, skip link"]),
+        ([], ["fdfind not found, skip link", "batcat not found, skip link"]),
+    ],
+    ids=["renamed", "upstream-names", "missing"],
+)
+def test_link_debian_renamed_tools(tmp_path, home, tools, expected):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in tools:
+        (bin_dir / tool).write_text("#!/bin/sh\n")
+        (bin_dir / tool).chmod(0o755)
+    result = run_install_sh(LINK_RENAMED_SCRIPT, home, str(bin_dir))
+    assert result.stdout.splitlines() == [line.format(bin=bin_dir) for line in expected]
 
 
 # Prints the step functions in order, plus any that install.sh does not define
