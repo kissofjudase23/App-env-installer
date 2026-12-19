@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import http.client
 import io
@@ -5,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import types
@@ -16,6 +18,14 @@ import yaml
 from click.testing import CliRunner
 
 import install
+
+# no_side_effects replaces these in every test; the tests of the functions themselves call these
+ORIGINAL = types.SimpleNamespace(
+    is_wsl=install.is_wsl,
+    windows_documents=install.windows_documents,
+    register_windows_font=install.register_windows_font,
+    unregister_windows_font=install.unregister_windows_font,
+)
 
 TIGRC = install.ROOT / "assets/tig/tigrc"
 GITCONFIG = install.ROOT / "assets/git/gitconfig"
@@ -287,6 +297,27 @@ def test_link_dotfiles_explains_missing_symlink_privilege(tmp_path, home, monkey
         make_installer(tmp_path, home, system="Windows", dotfiles=dotfiles).link_dotfiles()
 
 
+def test_link_dotfiles_reraises_other_symlink_errors(tmp_path, home, monkeypatch):
+    def symlink_to(self, target):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(install.Path, "symlink_to", symlink_to)
+    dotfiles = [{"src": "assets/tig/tigrc", "dst": ".tigrc"}]
+    with pytest.raises(PermissionError, match="read-only file system"):
+        make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
+
+
+def test_link_dotfiles_without_entries_for_this_os(tmp_path, home, capsys):
+    dotfiles = [{"src": "assets/tig/tigrc", "dst": ".tigrc", "os": ["linux"]}]
+    make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
+
+    out = capsys.readouterr().out
+    assert "nothing to do: no dotfiles for Darwin in config.yaml" in out
+    # no empty confirmation table either
+    assert "Prepare to link" not in out
+    assert list(home.iterdir()) == []
+
+
 def test_link_dotfiles_dry_run_reports_backup(tmp_path, home, capsys):
     (home / ".tigrc").write_text("mine")
     dotfiles = [{"src": "assets/tig/tigrc", "dst": ".tigrc"}]
@@ -398,6 +429,72 @@ def test_repo_config_windows_uses_only_stubs(home):
     ]
     assert all("stub" in e for e in entries)
     assert installer._entries("git_repos") == []
+
+
+def test_default_base_dirs_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(install, "windows_documents", lambda: tmp_path / "OneDrive/Documents")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData/Local"))
+
+    assert install.default_base_dirs(tmp_path, "Windows") == {
+        "home": tmp_path,
+        "documents": tmp_path / "OneDrive/Documents",
+        "local_app_data": tmp_path / "AppData/Local",
+    }
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows known folder API")
+def test_windows_documents_resolves_an_existing_folder():
+    # Read-only: it only asks Windows where the folder is
+    assert ORIGINAL.windows_documents().is_dir()
+
+
+@pytest.mark.parametrize(
+    ("release", "wsl"),
+    [("5.15.167.4-microsoft-standard-WSL2", True), ("6.8.0-45-generic", False)],
+    ids=["wsl", "linux"],
+)
+def test_is_wsl(monkeypatch, release, wsl):
+    monkeypatch.setattr(install.platform, "uname", lambda: types.SimpleNamespace(release=release))
+    assert ORIGINAL.is_wsl() is wsl
+
+
+class FakeWinreg:
+    """The winreg calls the font registration makes, kept in a dict instead of the registry."""
+
+    HKEY_CURRENT_USER = "HKCU"
+    KEY_SET_VALUE = 0x2
+    REG_SZ = 1
+
+    def __init__(self):
+        self.values: dict[str, str] = {}
+        self.opened: list[tuple] = []
+
+    def OpenKey(self, root, key, reserved, access):
+        self.opened.append((root, key, access))
+        return contextlib.nullcontext("key")
+
+    def SetValueEx(self, key, name, reserved, kind, value):
+        assert (key, kind) == ("key", self.REG_SZ)
+        self.values[name] = value
+
+    def DeleteValue(self, key, name):
+        if name not in self.values:
+            raise FileNotFoundError(name)
+        del self.values[name]
+
+
+def test_windows_font_registration(tmp_path, monkeypatch):
+    winreg = FakeWinreg()
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    ttf = tmp_path / "MesloLGSNerdFont-Regular.ttf"
+
+    ORIGINAL.register_windows_font(ttf)
+    assert winreg.values == {"MesloLGSNerdFont-Regular (TrueType)": str(ttf)}
+    ORIGINAL.unregister_windows_font(ttf)
+    assert winreg.values == {}
+    # a value that is already gone is fine
+    ORIGINAL.unregister_windows_font(ttf)
+    assert {key for _, key, _ in winreg.opened} == {install.WINDOWS_FONTS_KEY}
 
 
 def test_docs_dotfiles_table_matches_config():
@@ -685,6 +782,28 @@ def test_go_version_tuple(version, expected):
     assert install.go_version_tuple(version) == expected
 
 
+@pytest.mark.parametrize(
+    ("stdout", "code", "expected"),
+    [
+        (
+            "/b/tool: go1.27.4\n\tpath\texample.com/tool\n\tmod\texample.com/tool\tv1.2.0\th1:x=\n",
+            0,
+            ("go1.27.4", "example.com/tool", "v1.2.0"),
+        ),
+        # go build of loose files: no main module to compare with config.yaml
+        ("/b/tool: go1.27.4\n\tpath\tcommand-line-arguments\n", 0, None),
+        ("", 1, None),
+    ],
+    ids=["module", "no-module", "not-a-go-binary"],
+)
+def test_go_build_info(monkeypatch, stdout, code, expected):
+    def run(cmd, **_):
+        return subprocess.CompletedProcess(cmd, code, stdout, "")
+
+    monkeypatch.setattr(install.subprocess, "run", run)
+    assert install.go_build_info("/usr/bin/go", Path("/b/tool")) == expected
+
+
 def test_resolve_go_modules_without_queries_runs_nothing():
     assert install.resolve_go_modules("/usr/bin/go", []) == {}
 
@@ -797,6 +916,23 @@ def test_cli_reports_errors_with_exit_code(cli_home, monkeypatch, error, message
 
     assert result.exit_code == 1
     assert f"error: {message}" in result.output
+
+
+def test_run_steps_names_the_failed_step(capsys):
+    ran = []
+
+    def broken():
+        raise install.InstallerError("boom")
+
+    steps = [("First", lambda: ran.append("first")), ("Broken", broken), ("Never", ran.clear)]
+    with pytest.raises(install.InstallerError, match="boom"):
+        install.run_steps(steps, mode="install", dry_run=False)
+
+    assert ran == ["first"]
+    out, err = capsys.readouterr()
+    assert "  --> [2/3] Broken" in out
+    assert "[3/3]" not in out
+    assert err == "error: step [2/3] Broken failed\n"
 
 
 @pytest.mark.parametrize(
