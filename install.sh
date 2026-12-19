@@ -169,12 +169,25 @@ function github_api() {
     fi
 }
 
+# Latest release JSON of GitHub repo $1, asked for once per run: with --upgrade, an outdated
+# tool's release_is_latest and its download read the same release. A file, since $(...) is a
+# subshell whose variables never reach the next call.
+function github_latest_release() {
+    local cache="${WORK_DIR}/releases/${1//\//_}.json"
+    if [ ! -f "${cache}" ]; then
+        mkdir -p "${cache%/*}"
+        github_api "repos/$1/releases/latest" > "${cache}.part" || return 1
+        mv "${cache}.part" "${cache}"
+    fi
+    cat "${cache}"
+}
+
 # Download the latest release asset of GitHub repo $1 whose name matches regex $2 to file $3,
 # verified against the sha256 digest GitHub publishes; sets RELEASE_TAG.
 # Call it directly, not in $(...), so RELEASE_TAG reaches the caller.
 function github_release_asset() {
     local repo="$1" pattern="$2" out="$3" release asset digest
-    release="$(github_api "repos/${repo}/releases/latest")" || return 1
+    release="$(github_latest_release "${repo}")" || return 1
     asset="$(jq -c --arg p "${pattern}" '[.assets[] | select(.name | test($p))] | first // empty' <<< "${release}")"
     if [ -z "${asset}" ]; then
         echo "Error: No ${repo} release asset matches ${pattern}" >&2
@@ -193,7 +206,7 @@ function github_release_asset() {
 }
 
 function github_latest_tag() {
-    github_api "repos/$1/releases/latest" | jq -r '.tag_name'
+    github_latest_release "$1" | jq -r '.tag_name'
 }
 
 # Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,

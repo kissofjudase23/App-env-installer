@@ -280,12 +280,38 @@ def test_ubuntu_arch_rejects_unknown_machine(home):
     assert "Unsupported architecture for go: riscv64" in result.stderr
 
 
+# github_api serves release JSON $2 and counts its calls; the tag is asked for, then the asset,
+# like release_is_latest and install_github_binary do for an outdated tool with --upgrade
+RELEASE_CACHE_SCRIPT = """
+source "$1"
+WORK_DIR="$(mktemp -d)"
+github_api() {
+    echo "$1" >> "${WORK_DIR}/calls"
+    printf '{"tag_name": "v%s", "assets": []}' "$(wc -l < "${WORK_DIR}/calls" | tr -d ' ')"
+}
+echo "$(github_latest_tag o/r) $(github_latest_tag o/r) $(github_latest_tag o/other)"
+cat "${WORK_DIR}/calls"
+"""
+
+
+def test_github_latest_release_asks_once_per_repo(home):
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    result = run_install_sh(RELEASE_CACHE_SCRIPT, home)
+    assert result.stdout.splitlines() == [
+        "v1 v1 v2",
+        "repos/o/r/releases/latest",
+        "repos/o/other/releases/latest",
+    ], result.stderr
+
+
 # github_api serves release JSON $2; curl writes $3 to its -o file instead of downloading.
 # release_json, not release: github_release_asset has a local release that would shadow it.
 RELEASE_ASSET_SCRIPT = """
 source "$1"
 release_json="$2"
 payload="$3"
+WORK_DIR="$(mktemp -d)"
 github_api() { printf '%s' "${release_json}"; }
 curl() {
     while (($# > 1)); do
