@@ -58,7 +58,8 @@ PowerShell 7, with these differences:
 - The `ls`/`l`/`la`/`ll`/`lt`/`lta`/`lm`/`lS`/`ld` and `cat` aliases are PowerShell functions; they
   replace the built-in `ls` and `cat` aliases, so use `Get-ChildItem` / `Get-Content` for the originals.
 - fzf `Ctrl-T` / `Ctrl-R` come from the [PSFzf](https://github.com/kelleyma49/PSFzf) module
-  (installed by `install.ps1`); `Alt-C` and `MANPAGER` are not set up.
+  (installed by `install.ps1`). It loads on the first press of either key in each window, so that
+  one takes about half a second longer. `Alt-C` and `MANPAGER` are not set up.
 - The `tree`, `grep` and `ssh` aliases, the `TERM` upgrade and `gcloud` completion are not set up.
 - `~/.shell_local.ps1` replaces `~/.shell_local` for machine-specific settings.
 
