@@ -664,6 +664,10 @@ shift 2
 load_brew_env() { :; }
 calls=0
 brew() {
+    if [ "$1" = list ]; then
+        [ "${BREW_CASKS:-}" = "$3" ]
+        return
+    fi
     echo "brew $*"
     if [[ "$*" == *--file=-* ]]; then
         calls=$((calls + 1))
@@ -695,6 +699,21 @@ def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_pkgs_for_darwin", *args)
     assert result.stdout.splitlines() == expected, result.stderr
     assert (home / "Brewfile.1").read_text() == brewfile
+
+
+def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home):
+    result = run_install_sh(
+        DARWIN_PKGS_SCRIPT,
+        home,
+        "install_pkgs_for_darwin",
+        env={"BREW_CASKS": "claude-code"},
+    )
+    assert result.stdout.splitlines() == [
+        "Replacing the claude-code cask with claude-code@latest...",
+        "brew uninstall --cask claude-code",
+        "brew bundle install --no-upgrade --file=-",
+    ], result.stderr
+    assert 'cask "claude-code@latest"\n' in (home / "Brewfile.1").read_text()
 
 
 @pytest.mark.parametrize(
