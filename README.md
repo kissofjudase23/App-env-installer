@@ -52,8 +52,8 @@ Both stages are idempotent and can be re-run safely: a re-run only installs what
 - [Configuration](docs/configuration.md) – `config.yaml`, dotfiles linked, manual `install.py` usage, updating, uninstalling, per-machine settings, git identity
 - [Shell, Go and Editor](docs/shell.md) – zsh/oh-my-zsh, starship, PowerShell profile, Go toolchains, Vim/Neovim
 - [CLI tools](docs/cli-tools.md) – eza, fd, bat, ripgrep, fzf, zoxide, delta, jq, gh, network tools
-- [Development](docs/development.md) – make targets, tests, CI
+- [Development](docs/development.md) – make targets, tests, CI, measuring performance
 - [Architecture](docs/architecture.md) – how `install.sh`, `install.ps1` and `install.py` work inside
-- [Troubleshooting](docs/troubleshooting.md) – finding the step that failed, rate limits, missing icons, zsh without oh-my-zsh, a moved repo, unexpected `git status` changes, `chsh`, tmux shell and clipboard, Vim plugin bootstrap, conflicting apt keyrings, Windows font upgrades
+- [Troubleshooting](docs/troubleshooting.md) – finding the step that failed, rate limits, missing icons, zsh without oh-my-zsh, a moved repo, unexpected `git status` changes, `chsh`, tmux shell and clipboard, Vim plugin bootstrap, conflicting apt keyrings, slow winget downloads, Windows font upgrades
 
 AI coding agents (Claude Code, GitHub Copilot): project instructions live in [AGENTS.md](AGENTS.md).

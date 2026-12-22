@@ -4,7 +4,7 @@
 
 ## Finding the step that failed
 
-`install.sh` and `install.ps1` print their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [3/7] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
+`install.sh` and `install.ps1` print their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [3/9] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
 
 ## GitHub API rate limit (`returned error: 403` / `HTTP Error 403`)
 
@@ -43,6 +43,18 @@ The first launch downloads vim-plug from GitHub with `curl` and then runs `:Plug
 ## `apt-get update` fails with `Conflicting values set for option Signed-By`
 
 An apt repo that `install.sh --cloud` adds was set up by hand before, with another keyring: typically `/etc/apt/sources.list.d/azure-cli.sources` from Microsoft's instructions. Remove that file, keep the `.list` file `install.sh` wrote, and re-run. (`google-cloud-sdk.list` and `hashicorp.list` are overwritten, since `install.sh` uses the same names as the vendors' instructions.)
+
+## Windows: winget waits a minute before a download starts
+
+winget downloads through Windows' Delivery Optimization service. For some hosts, such as those of the Go and Google Cloud CLI installers, that service makes no progress; after 60 seconds winget gives up on it and downloads the file directly. The install then goes on by itself.
+
+To skip the wait, run `winget settings` and make winget always download directly:
+
+```json
+"network": { "downloader": "wininet" }
+```
+
+`install.ps1` does not change this for you, because it applies to everything winget downloads.
 
 ## Windows: `install.ps1 -Upgrade` fails while replacing a font
 
