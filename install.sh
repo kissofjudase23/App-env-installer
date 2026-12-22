@@ -510,6 +510,11 @@ function install_pkgs_for_darwin() {
     if ((CLOUD == 1)); then
         brewfiles+=(packages/Brewfile.cloud)
     fi
+    # claude-code@latest conflicts with the claude-code cask that an older Brewfile installed
+    if brew list --cask claude-code &> /dev/null; then
+        echo "Replacing the claude-code cask with claude-code@latest..."
+        brew uninstall --cask claude-code
+    fi
     cat "${brewfiles[@]}" | brew_bundle -
 }
 

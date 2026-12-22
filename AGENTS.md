@@ -23,6 +23,7 @@ Both scripts:
 - macOS:
   - Installs Homebrew if missing, then bundles the `go` and `uv` lines of `packages/Brewfile` (`install_brew_go_uv_for_darwin`; `--upgrade` runs `brew update` first).
   - After starting the Go tools build, runs `brew bundle` of the whole `packages/Brewfile`. `--cloud` appends `packages/Brewfile.cloud` to the same `brew bundle --file=-`: one batch, whose downloads run concurrently.
+  - Before that bundle, uninstalls the `claude-code` cask an older Brewfile installed: it conflicts with `claude-code@latest`, and `brew bundle` would fail.
 - Ubuntu, in order:
   - Adds the gh apt repo, and with `--cloud` the Microsoft, Google and HashiCorp ones (`add_cloud_apt_repos`, `add_apt_repo`), before the one `apt-get update`. `apt_suite` falls back to `noble` while a vendor lacks the running codename.
   - Installs the apt packages (`DEBIAN_FRONTEND=noninteractive` through `sudo env`) and uv. The uv installer runs with `UV_NO_MODIFY_PATH=1`, so it never edits rc files; `--upgrade` runs `uv self update`.

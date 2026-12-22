@@ -29,7 +29,7 @@ Both stages are idempotent and can be re-run safely. See [configuration.md](conf
 
 ## What Gets Installed
 
-See [packages/Brewfile](../packages/Brewfile): formulae, `claude` (Claude Desktop), `claude-code`, `copilot-cli`, Meslo/Mononoki Nerd Fonts. Go is the Homebrew `go` formula (see [shell.md](shell.md#go)).
+See [packages/Brewfile](../packages/Brewfile): formulae, `claude` (Claude Desktop), `claude-code@latest` (Claude Code from its latest channel, which gets new releases before `claude-code`; `install.sh` replaces an installed `claude-code` cask, since the two conflict), `copilot-cli`, Meslo/Mononoki Nerd Fonts. Go is the Homebrew `go` formula (see [shell.md](shell.md#go)).
 
 `curl`, `openssl` (LibreSSL), `nc` and `dig` ship with macOS, so they are not in the Brewfile (Homebrew's `curl` is keg-only and would not be on `PATH`). Usage: [cli-tools.md](cli-tools.md#network-tools).
 
