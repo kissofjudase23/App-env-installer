@@ -660,11 +660,15 @@ def run_steps(steps: list[tuple[str, Callable[[], None]]], *, mode: str, dry_run
         click.echo()
         # click drops the colors when stdout is not a terminal
         click.secho(f"  --> [{i}/{len(steps)}] {title}", fg="cyan", bold=True)
+        start = time.monotonic()
         try:
             action()
         except Exception:
             click.echo(f"error: step [{i}/{len(steps)}] {title} failed", err=True)
             raise
+        if not dry_run:
+            minutes, seconds = divmod(int(time.monotonic() - start), 60)
+            click.echo(f"  [{i}/{len(steps)}] took {minutes}m{seconds}s")
 
     click.echo()
     done = "Dry run finished: nothing was changed" if dry_run else "install.py done"

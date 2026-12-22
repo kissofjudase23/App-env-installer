@@ -49,9 +49,15 @@ function heading() {
     fi
 }
 
-# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading
+# $1 seconds as 1m5s
+function duration() {
+    echo "$(($1 / 60))m$(($1 % 60))s"
+}
+
+# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading and
+# print how long it took
 function run_steps() {
-    local step i=0 total=$#
+    local step start i=0 total=$#
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
@@ -64,7 +70,9 @@ function run_steps() {
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
         echo
         heading "==> ${CURRENT_STEP}"
+        start="${SECONDS}"
         "${step%%|*}"
+        echo "    [${i}/${total}] took $(duration $((SECONDS - start)))"
     done
     CURRENT_STEP=""
 }
@@ -654,7 +662,7 @@ function main() {
     run_steps "${STEPS[@]}"
 
     echo
-    heading "==> Done in $((SECONDS / 60))m$((SECONDS % 60))s (${mode}). Open a new terminal to load the shell config."
+    heading "==> Done in $(duration "${SECONDS}") (${mode}). Open a new terminal to load the shell config."
     if ((UPGRADE == 0)); then
         echo "    Installed tools were kept as they are; 'make upgrade' also updates them."
     fi

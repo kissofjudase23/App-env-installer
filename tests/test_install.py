@@ -887,6 +887,7 @@ def test_cli_prints_plan_and_numbered_steps(cli_home):
     assert [line for line in result.output.splitlines() if line in plan] == plan
     headings = re.findall(r"^  --> \[(\d)/(\d)\] (.+)$", result.output, re.MULTILINE)
     assert headings == [(str(i), "4", title) for i, title in enumerate(titles, 1)]
+    assert "took" not in result.output
     assert result.output.rstrip().endswith("Dry run finished: nothing was changed")
 
 
@@ -938,6 +939,19 @@ def test_cli_reports_errors_with_exit_code(cli_home, monkeypatch, error, message
 
     assert result.exit_code == 1
     assert f"error: {message}" in result.output
+
+
+def test_run_steps_prints_how_long_each_step_took(capsys, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(install.time, "monotonic", lambda: now[0])
+
+    def slow():
+        now[0] += 65.9
+
+    install.run_steps([("Quick", lambda: None), ("Slow", slow)], mode="install", dry_run=False)
+
+    out = capsys.readouterr().out
+    assert re.findall(r"^  \[.+$", out, re.MULTILINE) == ["  [1/2] took 0m0s", "  [2/2] took 1m5s"]
 
 
 def test_run_steps_names_the_failed_step(capsys):

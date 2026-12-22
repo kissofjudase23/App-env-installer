@@ -1131,17 +1131,24 @@ run_steps "$@"
 def test_run_steps_prints_plan_then_numbered_steps(home):
     result = run_install_sh(STEPS_SCRIPT, home, "first|First step", "second|Second step")
     # stdout is a pipe here, so the headings carry no color codes
-    assert result.stdout.splitlines() == [
+    assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
         "    Steps:",
         "      1. First step",
         "      2. Second step",
         "",
         "==> [1/2] First step",
         "first ran",
+        "    [1/2] took 0m0s",
         "",
         "==> [2/2] Second step",
         "second ran",
+        "    [2/2] took 0m0s",
     ], result.stderr
+
+
+def test_duration(home):
+    result = run_install_sh('source "$1"; duration 59; duration 3725', home)
+    assert result.stdout.splitlines() == ["0m59s", "62m5s"], result.stderr
 
 
 def test_run_steps_names_the_failed_step(home):

@@ -76,6 +76,7 @@ Both scripts:
 
 - Progress output: `install.sh` (`run_steps "func|Title" ...`), `install.ps1` (`Invoke-Step @{ Title; Action }`) and `install.py` (`run_steps` in `cli`) each build one step list, print it as the plan, then run each step under a `[i/N] Title` heading and name the step on failure.
   - A new step goes into that list, never as a bare call. The step functions themselves print no headings, only what they do or skip.
+  - After each step they print how long it took (`install.py` not in a dry run).
 - A new GitHub-hosted binary on Ubuntu reuses `github_release_asset` / `install_github_binary` in `install.sh`, which verify the sha256 digest from the GitHub API:
   - Call them directly, not inside `$(...)`.
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.

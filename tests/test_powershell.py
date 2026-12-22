@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -505,17 +506,28 @@ def test_install_ps1_invoke_step_prints_plan_then_numbered_steps(home):
         install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'"
     )
     result = run_pwsh(script, home)
-    assert result.stdout.splitlines() == [
+    assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
         "    Steps:",
         "      1. First step",
         "      2. Second step",
         "",
         "==> [1/2] First step",
         "first ran",
+        "    [1/2] took 0m0s",
         "",
         "==> [2/2] Second step",
         "second ran",
+        "    [2/2] took 0m0s",
     ], result.stderr
+
+
+def test_install_ps1_format_duration(home):
+    script = (
+        f". '{INSTALL_PS1}'; "
+        "foreach ($s in 59.9, 3725) { Format-Duration ([TimeSpan]::FromSeconds($s)) }"
+    )
+    result = run_pwsh(script, home)
+    assert result.stdout.splitlines() == ["0m59s", "62m5s"], result.stderr
 
 
 def test_install_ps1_invoke_step_names_the_failed_step(home):

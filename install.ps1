@@ -55,7 +55,14 @@ function Write-Heading {
     }
 }
 
-# Print the plan, then run each @{ Title; Action } under a "==> [i/N] Title" heading
+# 1m5s, as install.sh and install.py print it
+function Format-Duration {
+    param([Parameter(Mandatory)] [TimeSpan] $Elapsed)
+    '{0}m{1}s' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds
+}
+
+# Print the plan, then run each @{ Title; Action } under a "==> [i/N] Title" heading and print how
+# long it took
 function Invoke-Step {
     param([Parameter(Mandatory)] [hashtable[]] $Steps)
     Write-Host '    Steps:'
@@ -66,12 +73,14 @@ function Invoke-Step {
         $current = "[$($i + 1)/$($Steps.Count)] $($Steps[$i].Title)"
         Write-Host ''
         Write-Heading "==> $current"
+        $stepTimer = [Diagnostics.Stopwatch]::StartNew()
         try {
             & $Steps[$i].Action
         } catch {
             Write-Host "Error: step $current failed" -ForegroundColor Red
             throw
         }
+        Write-Host "    [$($i + 1)/$($Steps.Count)] took $(Format-Duration $stepTimer.Elapsed)"
     }
 }
 
@@ -282,9 +291,8 @@ function Main {
         }
         Pop-Location
     }
-    $elapsed = $timer.Elapsed
     Write-Host ''
-    Write-Heading ("==> Done in {0}m{1}s ({2})." -f [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds, $mode)
+    Write-Heading "==> Done in $(Format-Duration $timer.Elapsed) ($mode)."
     if (-not $Upgrade) {
         Write-Host "    Installed packages were kept as they are; 'make upgrade' also updates them."
     }
