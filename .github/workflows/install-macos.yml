@@ -13,6 +13,7 @@ on:
       - packages/Brewfile
       - packages/Brewfile.cloud
       - config.yaml
+      - Makefile
       - .python-version
       - pyproject.toml
       - uv.lock
@@ -51,6 +52,9 @@ jobs:
 
       - name: Re-run with --upgrade
         run: bash install.sh --upgrade --cloud
+
+      - name: Upgrade only Go, then only the cloud CLIs
+        run: make go_upgrade cloud_upgrade
 
       - name: Verify
         run: |

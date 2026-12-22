@@ -59,6 +59,13 @@ jobs:
       - name: Re-run with -Upgrade
         run: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Cloud
 
+      - name: Upgrade only Go, then only the cloud CLIs
+        run: |
+          # make comes from winget-packages.json, which adds it to the registry PATH only
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+            [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:Path"
+          make go_upgrade cloud_upgrade
+
       - name: Verify
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +

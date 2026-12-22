@@ -46,6 +46,8 @@
       "Bash(.\\install.ps1:*)",
       "Bash(make install)",
       "Bash(make upgrade)",
+      "Bash(make go_upgrade)",
+      "Bash(make cloud_upgrade)",
       "Bash(chsh:*)"
     ]
   }

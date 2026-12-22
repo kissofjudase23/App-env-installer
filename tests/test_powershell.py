@@ -392,7 +392,24 @@ def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, runnin
     assert announced == [pkg for pkg in expected if pkg != "GitHub.Copilot"], result.stderr
 
 
-# Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ("-Upgrade -Only Go", "Go"),
+        ("-Only Python", "ParameterArgumentValidationError,install.ps1"),
+        ("-Cloud -Only Go", "AmbiguousParameterSet,install.ps1"),
+    ],
+    ids=["valid", "unknown-part", "with-cloud"],
+)
+def test_install_ps1_only_takes_one_known_part(home, flags, expected):
+    # Dot-sourcing binds the arguments but never runs Main
+    script = f"try {{ . '{INSTALL_PS1}' {flags}; $Only }} catch {{ $_.FullyQualifiedErrorId }}"
+    result = run_pwsh(script, home, path="")
+    assert result.stdout.splitlines() == [expected], result.stderr
+
+
+# Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them; {run} selects
+# the steps to run by title
 INSTALL_STEP_SCRIPT = """
 . '{install}'
 function Install-WingetPackage {{
@@ -400,11 +417,12 @@ function Install-WingetPackage {{
     $name = Split-Path $File -Leaf
     Write-Output "import $name $Upgrade only=$($Only -join ',') except=$($Except -join ',')"
 }}
+function Invoke-Native($Command, $Arguments) {{ Write-Output "$Command $Arguments" }}
 function Sync-SessionPath {{ }}
 $Upgrade = {upgrade}
-$steps = Get-InstallStep {flags}
+$steps = @(Get-InstallStep {flags})
 $steps.Title
-foreach ($step in $steps | Where-Object Title -Like '*winget*') {{ & $step.Action }}
+foreach ($step in $steps | Where-Object Title -Like '{run}') {{ & $step.Action }}
 """
 
 
@@ -415,7 +433,7 @@ foreach ($step in $steps | Where-Object Title -Like '*winget*') {{ & $step.Actio
 )
 def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, upgrade, cloud):
     script = INSTALL_STEP_SCRIPT.format(
-        install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false"
+        install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false", run="*winget*"
     )
     result = run_pwsh(script, home)
     verb = "Install and upgrade" if upgrade else "Install missing"
@@ -440,6 +458,30 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, up
         "Wait for the Go tools build",
         *imports,
     ], result.stderr
+
+
+@pytest.mark.parametrize("upgrade", [False, True], ids=["install", "upgrade"])
+@pytest.mark.parametrize("only", ["Go", "Cloud"])
+def test_install_ps1_only_runs_that_part(home, only, upgrade):
+    flags = f"-Only {only}{' -Upgrade' if upgrade else ''}"
+    script = INSTALL_STEP_SCRIPT.format(
+        install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false", run="*"
+    )
+    result = run_pwsh(script, home)
+    verb = "Install and upgrade" if upgrade else "Install missing"
+    if only == "Go":
+        expected = [
+            f"{verb} Go (packages\\winget-packages.json)",
+            f"{verb} Go tools (install.py -t)",
+            f"import winget-packages.json {upgrade} only=GoLang.Go except=",
+            f"uv run --locked --no-dev install.py -t -y{' --upgrade' if upgrade else ''}",
+        ]
+    else:
+        expected = [
+            f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)",
+            f"import winget-cloud-packages.json {upgrade} only= except=",
+        ]
+    assert result.stdout.splitlines() == expected, result.stderr
 
 
 # Start-Process is replaced by a stub that writes the build's output to its log files and returns

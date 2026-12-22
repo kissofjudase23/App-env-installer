@@ -1,12 +1,17 @@
 # Bootstrap packages, Python, dotfiles and Go tools on Windows.
 # Runs on Windows PowerShell 5.1 (a fresh machine has no pwsh yet):
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud]
-[CmdletBinding()]
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud]
+[CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
     [switch] $Upgrade,
     # Also install the cloud CLIs (packages\winget-cloud-packages.json)
+    [Parameter(ParameterSetName = 'All')]
     [switch] $Cloud,
+    # Do only this part, on a machine that is already set up
+    [Parameter(ParameterSetName = 'Only')]
+    [ValidateSet('Go', 'Cloud')]
+    [string] $Only,
     [switch] $Help
 )
 
@@ -22,7 +27,7 @@ $GoToolBuild = $null
 
 function Show-Usage {
     @'
-Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud]
+Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
 
@@ -31,6 +36,8 @@ Options:
             and the Nerd Fonts even when installed
   -Cloud    Also install the cloud CLIs aws, az, gcloud and terraform
             (packages\winget-cloud-packages.json); with -Upgrade, upgrade them too
+  -Only     Do only this part, on a machine that is already set up:
+            Go (Go and the Go tools) or Cloud (the cloud CLIs)
   -Help     Show this help and exit
 '@
 }
@@ -209,9 +216,10 @@ function Install-GoTool {
     Write-Host 'Building the Go tools in the background; their output follows once they are done'
 }
 
+# By default everything but the Go tools, which Install-GoTool builds
 function Invoke-InstallPy {
-    param([switch] $Upgrade)
-    $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-d', '-f', '-g', '-y')
+    param([string[]] $Actions = @('-d', '-f', '-g'), [switch] $Upgrade)
+    $installArgs = @('run', '--locked', '--no-dev', 'install.py') + $Actions + '-y'
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
 }
@@ -234,9 +242,28 @@ function Wait-GoTool {
 # Every step goes in this list, so the plan printed up front matches what runs.
 # Actions read $Upgrade from Main, whose scope Invoke-Step runs them in.
 function Get-InstallStep {
-    param([switch] $Upgrade, [switch] $Cloud)
+    param([switch] $Upgrade, [switch] $Cloud, [string] $Only)
     $verb = 'Install missing'
     if ($Upgrade) { $verb = 'Install and upgrade' }
+    $cloudStep = @{
+        Title = "$verb cloud CLIs (packages\winget-cloud-packages.json)"
+        Action = { Install-WingetPackage -File $CloudPackagesFile -Upgrade:$Upgrade }
+    }
+    if ($Only -eq 'Cloud') { return $cloudStep }
+    if ($Only -eq 'Go') {
+        # No other step to run meanwhile, so the Go tools build in the foreground
+        return @(
+            @{
+                Title = "$verb Go (packages\winget-packages.json)"
+                Action = { Install-WingetPackage -Only 'GoLang.Go' -Upgrade:$Upgrade; Sync-SessionPath }
+            },
+            @{
+                Title = "$verb Go tools (install.py -t)"
+                Action = { Invoke-InstallPy -Actions '-t' -Upgrade:$Upgrade }
+            }
+        )
+    }
+
     # Steps from Install-GoTool to Wait-GoTool run while the Go tools compile
     $steps = @(
         @{
@@ -252,12 +279,7 @@ function Get-InstallStep {
             Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
         }
     )
-    if ($Cloud) {
-        $steps += @{
-            Title = "$verb cloud CLIs (packages\winget-cloud-packages.json)"
-            Action = { Install-WingetPackage -File $CloudPackagesFile -Upgrade:$Upgrade }
-        }
-    }
+    if ($Cloud) { $steps += $cloudStep }
     $steps += @(
         @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
         @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },
@@ -268,7 +290,7 @@ function Get-InstallStep {
 }
 
 function Main {
-    param([switch] $Upgrade, [switch] $Cloud, [switch] $Help)
+    param([switch] $Upgrade, [switch] $Cloud, [string] $Only, [switch] $Help)
     if ($Help) {
         Show-Usage
         return
@@ -277,7 +299,8 @@ function Main {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $mode = 'install'
     if ($Upgrade) { $mode = 'upgrade' }
-    $steps = Get-InstallStep -Upgrade:$Upgrade -Cloud:$Cloud
+    if ($Only) { $mode += " only $($Only.ToLower())" }
+    $steps = Get-InstallStep -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only
     Write-Heading "==> App-env-installer: $mode on Windows"
     Push-Location $PSScriptRoot
     try {
@@ -296,6 +319,7 @@ function Main {
     if (-not $Upgrade) {
         Write-Host "    Installed packages were kept as they are; 'make upgrade' also updates them."
     }
+    if ($Only) { return }
     Write-Host @'
     Open Windows Terminal and set:
       Settings > Startup > Default profile: PowerShell (7)
@@ -305,5 +329,5 @@ function Main {
 
 # Dot-sourcing only defines the functions (tests/test_powershell.py)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main -Upgrade:$Upgrade -Cloud:$Cloud -Help:$Help
+    Main -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only -Help:$Help
 }

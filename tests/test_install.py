@@ -521,7 +521,7 @@ def test_docs_make_targets_match_makefile():
     makefile = (install.ROOT / "Makefile").read_text(encoding="utf-8")
     targets = re.search(r"^\.PHONY: (.+)$", makefile, re.MULTILINE).group(1).split()
     doc = (install.ROOT / "docs" / "development.md").read_text(encoding="utf-8")
-    assert re.findall(r"^\| `make ([a-z-]+)`", doc, re.MULTILINE) == targets
+    assert re.findall(r"^\| `make ([a-z_-]+)`", doc, re.MULTILINE) == targets
 
 
 def test_clone_git_repos_runs_git_clone(tmp_path, home, commands):
