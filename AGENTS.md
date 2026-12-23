@@ -164,7 +164,7 @@ Never run `install.sh`, `install.ps1`, `make install`, `make upgrade`, `make go_
 
 ## Conventions
 
-- Docs and code comments in English; comments only for non-obvious intent, one line.
+- Docs and code comments in English; comments only for non-obvious intent, kept as short as the reason allows.
 - Python ≥ 3.14 (Dependabot supports up to 3.14), ruff rules `E,F,I,B,UP,SIM`, line length 100.
 - Bash dotfiles (`*.sh`) start with a `# shellcheck shell=bash` directive (shellcheck does not read zsh, so `zshrc.zsh` is not linted).
 - New `install.py` behavior gets a test in [tests/test_install.py](tests/test_install.py); side effects must be covered by `test_dry_run_changes_nothing`.
