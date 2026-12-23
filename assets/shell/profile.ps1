@@ -1,8 +1,17 @@
 # PowerShell 7 profile (Windows), loaded through the $PROFILE stub written by install.py.
 # Mirrors common.sh; must not print anything. Optional tools are guarded by Test-Command.
+# Every new window waits for this file, so it avoids slow calls such as Get-Module -ListAvailable.
 
+# Looks for the file itself: Get-Command takes ~25 ms per tool, and ~250 ms for a missing one
 function Test-Command([string] $Name) {
-    [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue)
+    # Only the tests run this outside Windows, where programs have no extension
+    $suffixes = if ($IsWindows) { '.exe', '.cmd' } else { '' }
+    foreach ($dir in $env:PATH -split [IO.Path]::PathSeparator) {
+        foreach ($suffix in $suffixes) {
+            if ($dir -and [IO.File]::Exists([IO.Path]::Combine($dir, "$Name$suffix"))) { return $true }
+        }
+    }
+    $false
 }
 
 function Add-PathEntry([string] $Dir, [switch] $Prepend) {
@@ -80,23 +89,33 @@ if (Test-Command bat) {
     $env:FZF_CTRL_T_OPTS = "--preview 'bat --color=always --style=numbers --line-range=:300 {}'"
 }
 
-if (Get-Module -ListAvailable PSReadLine) {
+# pwsh loads PSReadLine before the profile, but only for an interactive session
+if (Get-Module PSReadLine) {
     Set-PSReadLineOption -EditMode Emacs -HistorySearchCursorMovesToEnd
     # Prediction needs a VT-capable console; skip it when output is redirected
     if (-not [Console]::IsOutputRedirected) {
         Set-PSReadLineOption -PredictionSource History
     }
-}
 
-if ((Test-Command fzf) -and (Get-Module -ListAvailable PSFzf)) {
-    Import-Module PSFzf
-    Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r'
+    $psFzfDir = $env:PSModulePath -split [IO.Path]::PathSeparator |
+        Where-Object { [IO.Directory]::Exists([IO.Path]::Combine($_, 'PSFzf')) }
+    if ($psFzfDir -and (Test-Command fzf)) {
+        # Importing PSFzf takes ~0.4 s, so the first Ctrl-T or Ctrl-R does it
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+t', 'Ctrl+r' -ScriptBlock {
+            param($key)
+            Import-Module PSFzf
+            # Rebinds both chords to PSFzf's own handlers, so this one runs only once
+            Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r'
+            if ($key.Key -eq 'T') { Invoke-FzfPsReadlineHandlerProvider } else { Invoke-FzfPsReadlineHandlerHistory }
+        }
+    }
 }
 
 # The repo file directly; Windows has no ~/.config/starship.toml link
 $env:STARSHIP_CONFIG = Join-Path $PSScriptRoot '..\starship\starship.toml' -Resolve -ErrorAction SilentlyContinue
 if (Test-Command starship) {
-    Invoke-Expression (& starship init powershell)
+    # Without --print-full-init, starship prints a command that starts starship a second time
+    Invoke-Expression (& starship init powershell --print-full-init | Out-String)
 }
 
 if (Test-Command zoxide) {
@@ -148,4 +167,4 @@ if (Test-Command az) {
 }
 
 Remove-Item Function:Add-PathEntry, Function:Test-Command
-Remove-Variable shellLocal, localBin, goBin, openSslBin, completer, completerExe -ErrorAction SilentlyContinue
+Remove-Variable shellLocal, localBin, goBin, openSslBin, psFzfDir, completer, completerExe -ErrorAction SilentlyContinue

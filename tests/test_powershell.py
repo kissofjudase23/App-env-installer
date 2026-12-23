@@ -97,7 +97,8 @@ def test_profile_prints_nothing(home, proxy):
         (home / ".shell_local.ps1").write_text(
             f"$env:USE_CORP_PROXY = '1'\n$env:CORP_PROXY_URL = '{PROXY}'\n"
         )
-    result = run_pwsh(f". '{PROFILE}'", home)
+    # An interactive pwsh imports PSReadLine before it runs the profile
+    result = run_pwsh(f"Import-Module PSReadLine; . '{PROFILE}'", home)
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
 
 
@@ -144,13 +145,11 @@ def test_profile_puts_local_bin_first(home, on_path):
     assert result.stdout.splitlines() == [str(local_bin), "1"], result.stderr
 
 
-def test_profile_uses_nvim_as_editor(tmp_path, home):
-    # Get-Command -CommandType Application needs a .cmd on Windows, an executable bit elsewhere
+@pytest.mark.parametrize("name", ["nvim.exe", "nvim.cmd"] if os.name == "nt" else ["nvim"])
+def test_profile_uses_nvim_as_editor(tmp_path, home, name):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake = bin_dir / ("nvim.cmd" if os.name == "nt" else "nvim")
-    fake.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n")
-    fake.chmod(0o755)
+    (bin_dir / name).touch()  # the profile only looks for the file
     pwsh_dir = str(Path(shutil.which("pwsh") or "pwsh").parent)
     script = (
         f". '{PROFILE}'; $env:VISUAL; $env:EDITOR; "
@@ -159,6 +158,72 @@ def test_profile_uses_nvim_as_editor(tmp_path, home):
     )
     result = run_pwsh(script, home, path=os.pathsep.join([str(bin_dir), pwsh_dir]))
     assert result.stdout.splitlines() == ["nvim"] * 4 + ["True"], result.stderr
+
+
+def test_profile_sets_psreadline_options(home):
+    script = (
+        f"Import-Module PSReadLine; . '{PROFILE}'; $options = Get-PSReadLineOption; "
+        "$options.EditMode; $options.HistorySearchCursorMovesToEnd"
+    )
+    result = run_pwsh(script, home)
+    assert result.stdout.splitlines() == ["Emacs", "True"], result.stderr
+
+
+# The Set-PSReadLineKeyHandler stub keeps the profile's handler, so the script can press both keys
+PSFZF_SCRIPT = """
+$env:PSModulePath = '{modules}' + [IO.Path]::PathSeparator + (Join-Path $PSHOME 'Modules')
+Import-Module PSReadLine
+function Set-PSReadLineKeyHandler($Chord, $ScriptBlock) {{
+    $global:chords = $Chord
+    $global:handler = $ScriptBlock
+}}
+. '{profile}'
+"chords: $chords"
+"loaded: $([bool](Get-Module PSFzf))"
+if ($handler) {{
+    & $handler ([ConsoleKeyInfo]::new([char]20, 'T', $false, $false, $true))
+    & $handler ([ConsoleKeyInfo]::new([char]18, 'R', $false, $false, $true))
+}}
+"""
+FAKE_PSFZF = """
+function Set-PsFzfOption($PSReadlineChordProvider, $PSReadlineChordReverseHistory) {
+    "options: $PSReadlineChordProvider $PSReadlineChordReverseHistory"
+}
+function Invoke-FzfPsReadlineHandlerProvider { 'pick a file' }
+function Invoke-FzfPsReadlineHandlerHistory { 'pick from history' }
+"""
+
+
+@pytest.mark.parametrize(
+    ("fzf", "module"),
+    [(True, True), (False, True), (True, False)],
+    ids=["installed", "no-fzf", "no-module"],
+)
+def test_profile_loads_psfzf_on_the_first_key_press(tmp_path, home, fzf, module):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if fzf:
+        (bin_dir / ("fzf.exe" if os.name == "nt" else "fzf")).touch()
+    modules = tmp_path / "modules"
+    modules.mkdir()
+    if module:
+        (modules / "PSFzf").mkdir()
+        (modules / "PSFzf" / "PSFzf.psm1").write_text(FAKE_PSFZF)
+    pwsh_dir = str(Path(shutil.which("pwsh") or "pwsh").parent)
+    script = PSFZF_SCRIPT.format(modules=modules, profile=PROFILE)
+    result = run_pwsh(script, home, path=os.pathsep.join([str(bin_dir), pwsh_dir]))
+    if fzf and module:
+        expected = [
+            "chords: Ctrl+t Ctrl+r",
+            "loaded: False",
+            "options: Ctrl+t Ctrl+r",
+            "pick a file",
+            "options: Ctrl+t Ctrl+r",
+            "pick from history",
+        ]
+    else:
+        expected = ["chords: ", "loaded: False"]
+    assert result.stdout.splitlines() == expected, result.stderr
 
 
 # Completers report what they received, so the test sees the COMP_LINE / COMP_POINT protocol
@@ -201,9 +266,10 @@ def test_profile_completes_cloud_clis(tmp_path, home):
 
 def test_profile_removes_its_helpers(home):
     script = (
-        f". '{PROFILE}'; [bool](Get-Command Test-Command, Add-PathEntry -ErrorAction Ignore); "
-        "[bool](Get-Variable shellLocal, localBin, goBin, openSslBin, completer, completerExe "
-        "-ErrorAction Ignore)"
+        f"Import-Module PSReadLine; . '{PROFILE}'; "
+        "[bool](Get-Command Test-Command, Add-PathEntry -ErrorAction Ignore); "
+        "[bool](Get-Variable shellLocal, localBin, goBin, openSslBin, psFzfDir, completer, "
+        "completerExe -ErrorAction Ignore)"
     )
     result = run_pwsh(script, home)
     assert result.stdout.splitlines() == ["False", "False"], result.stderr
