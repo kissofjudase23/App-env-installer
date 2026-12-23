@@ -85,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Cloud    # or: 
 | Ubuntu | [packages/apt-cloud-packages.txt](../packages/apt-cloud-packages.txt), from the Microsoft (`az`), Google (`gcloud`) and HashiCorp (`terraform`) apt repos; while a vendor has not published the running Ubuntu release yet, `install.sh` uses its `noble` (24.04) suite. `aws` comes from AWS's official installer, into `/usr/local/aws-cli` (linked as `/usr/local/bin/aws`) |
 | Windows | [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) |
 
-The flag is not remembered: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are. Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
+The flag is not remembered: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
 
 ## Updating
 
@@ -100,18 +100,29 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
 | fzf, eza, delta, starship, Neovim (Ubuntu) | Installs eza, delta and starship when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
+| Go in `/usr/local/go` (Ubuntu) | Installs it if `go` is missing or older than 1.21 | Same, because projects get newer Go versions through `GOTOOLCHAIN`; `make go_upgrade` ([below](#upgrading-only-go-or-only-the-cloud-clis)) replaces it with the latest release |
 | Go tools | Installs those missing from the Go bin directory (`go env GOBIN`, or `bin` under the first `GOPATH` entry; default `~/go/bin`) | Also rebuilds installed ones whose module is older than the version in `config.yaml` (e.g. `@latest`, looked up with one `go list -m`) or that an older Go built; up-to-date ones are skipped |
 | Cloud CLIs, only with `--cloud` (`-Cloud`) ([details](#optional-cloud-clis)) | Installs missing ones; on Ubuntu, the AWS CLI when `/usr/local/bin/aws` is missing | Also upgrades them; on Ubuntu, reinstalls the latest AWS CLI |
 | Nerd Fonts (Linux, Windows) | Installs missing ones | Replaces a font when the latest release differs from the one recorded in its `.release` file |
 | Dotfiles | Links missing ones, replaces stale links and stubs | Same |
 
-Neither kind of run updates the following; update them yourself:
+### Upgrading only Go or only the cloud CLIs
+
+On a machine that is already set up, these run just that part of `--upgrade`, without going through all the other packages first:
+
+| Command | What it does | Runs |
+| --- | --- | --- |
+| `make go_upgrade` | Upgrades Go (on Ubuntu, replaces `/usr/local/go` with the latest release from go.dev), then rebuilds the outdated Go tools | `bash install.sh --upgrade --only go`, `install.ps1 -Upgrade -Only Go` |
+| `make cloud_upgrade` | Upgrades `aws`, `az`, `gcloud` and `terraform`, and installs those that are missing | `bash install.sh --upgrade --only cloud`, `install.ps1 -Upgrade -Only Cloud` |
+
+### What you update yourself
+
+None of these commands updates the following:
 
 | Component | How |
 | --- | --- |
 | oh-my-zsh | `omz update` (oh-my-zsh also offers updates by itself every couple of weeks) |
 | Vim / Neovim plugins | `:PlugUpdate`, and `:PlugUpgrade` for vim-plug itself; after a pull that changes the plugin list, `:PlugInstall` adds new plugins and `:PlugClean` removes dropped ones |
-| Go in `/usr/local/go` (Ubuntu) | Usually not needed: projects get newer Go versions through `GOTOOLCHAIN`. For a newer bootstrap, `sudo rm -rf /usr/local/go` and re-run `install.sh` |
 | Python patch releases | `uv python upgrade` |
 | PSFzf, PSScriptAnalyzer (Windows) | `Update-PSResource PSFzf, PSScriptAnalyzer` in `pwsh` |
 

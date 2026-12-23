@@ -4,13 +4,15 @@
 
 This project uses `uv` for Python dependency management.
 
-Run `make` (or `make help`) to list all targets with descriptions. On Windows, `make` (installed by `install.ps1`) runs its recipes in PowerShell 7, and `help`/`install`/`upgrade`/`pslint`/`check` use the Windows variants.
+Run `make` (or `make help`) to list all targets with descriptions. On Windows, `make` (installed by `install.ps1`) runs its recipes in PowerShell 7, and `help`/`install`/`upgrade`/`go_upgrade`/`cloud_upgrade`/`pslint`/`check` use the Windows variants.
 
 | Target              | Description                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `make help`         | Default target. Lists all targets and their descriptions.                                                    |
 | `make install`      | Full bootstrap via `install.sh` (Windows: `install.ps1`): OS packages, Python (from `.python-version`), `install.py -a -y`, `chsh` to zsh. Uses `sudo` and modifies `$HOME`. `CLOUD=1` adds the [cloud CLIs](configuration.md#optional-cloud-clis) (`--cloud`; Windows: `-Cloud`). |
 | `make upgrade`      | Like `install`, plus `--upgrade` (Windows: `-Upgrade`): also upgrades what is already installed ([details](configuration.md#updating)). `CLOUD=1` includes the cloud CLIs. |
+| `make go_upgrade`   | Upgrades only Go, then the Go tools ([details](configuration.md#upgrading-only-go-or-only-the-cloud-clis)). |
+| `make cloud_upgrade` | Upgrades only the cloud CLIs, and installs missing ones ([details](configuration.md#upgrading-only-go-or-only-the-cloud-clis)). |
 | `make sync`         | Creates/updates `.venv` with the Python deps pinned in `uv.lock` (`uv sync`).                                |
 | `make lint`         | `ruff check` + `ruff format --check`; reports issues without modifying files (same as CI).                   |
 | `make format`       | `ruff check --fix` + `ruff format`; fixes lint issues and reformats Python code in place.                    |
@@ -47,9 +49,9 @@ Python deps and tool config live in [pyproject.toml](../pyproject.toml); `uv.loc
 | Workflow | Runs on | Triggers | What it does |
 | --- | --- | --- | --- |
 | [ci.yml](../.github/workflows/ci.yml) | Ubuntu, macOS, Windows | every push to `master` and PR | ruff, pytest and an `install.py` dry run; shellcheck, shfmt and actionlint on Ubuntu; PSScriptAnalyzer on Windows |
-| [install-ubuntu.yml](../.github/workflows/install-ubuntu.yml) | Ubuntu 24.04 and 26.04 containers, on x64 and arm64 runners | weekly, pushes / PRs touching the install path, manual | real `install.sh --cloud`, then `install.sh --upgrade --cloud`, then checks tools, the login shell, silent dotfiles and an unchanged repo, and runs `make check` |
-| [install-macos.yml](../.github/workflows/install-macos.yml) | macOS runner | weekly, pushes / PRs touching the install path, manual | real `install.sh --cloud` (Homebrew + Brewfile + Brewfile.cloud), then `--upgrade --cloud`, then checks tools, the login shell, silent dotfiles and an unchanged repo (no `make check`) |
-| [install-windows.yml](../.github/workflows/install-windows.yml) | Windows runner | weekly, pushes / PRs touching the install path, manual | real `install.ps1 -Cloud` from Windows PowerShell 5.1, then `-Upgrade -Cloud`, then tool, stub and Neovim plugin checks and `make check` |
+| [install-ubuntu.yml](../.github/workflows/install-ubuntu.yml) | Ubuntu 24.04 and 26.04 containers, on x64 and arm64 runners | weekly, pushes / PRs touching the install path, manual | real `install.sh --cloud`, then `install.sh --upgrade --cloud`, then `make go_upgrade cloud_upgrade`, then checks tools, the login shell, silent dotfiles and an unchanged repo, and runs `make check` |
+| [install-macos.yml](../.github/workflows/install-macos.yml) | macOS runner | weekly, pushes / PRs touching the install path, manual | real `install.sh --cloud` (Homebrew + Brewfile + Brewfile.cloud), then `--upgrade --cloud`, then `make go_upgrade cloud_upgrade`, then checks tools, the login shell, silent dotfiles and an unchanged repo (no `make check`) |
+| [install-windows.yml](../.github/workflows/install-windows.yml) | Windows runner | weekly, pushes / PRs touching the install path, manual | real `install.ps1 -Cloud` from Windows PowerShell 5.1, then `-Upgrade -Cloud`, then `make go_upgrade cloud_upgrade`, then tool, stub and Neovim plugin checks and `make check` |
 
 Each install workflow lists the files that affect installation once, under `push.paths`, and reuses them for `pull_request` through a YAML anchor. Run one by hand from Actions → *workflow name* → Run workflow.
 

@@ -12,6 +12,8 @@ trap 'on_error $? ${LINENO}' ERR
 
 UPGRADE=0
 CLOUD=0
+# go or cloud: run only that part (--only)
+ONLY=""
 # "function|Title" steps plan_steps picks for main
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error
@@ -49,9 +51,15 @@ function heading() {
     fi
 }
 
-# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading
+# $1 seconds as 1m5s
+function duration() {
+    echo "$(($1 / 60))m$(($1 % 60))s"
+}
+
+# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading and
+# print how long it took
 function run_steps() {
-    local step i=0 total=$#
+    local step start i=0 total=$#
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
@@ -64,14 +72,16 @@ function run_steps() {
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
         echo
         heading "==> ${CURRENT_STEP}"
+        start="${SECONDS}"
         "${step%%|*}"
+        echo "    [${i}/${total}] took $(duration $((SECONDS - start)))"
     done
     CURRENT_STEP=""
 }
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud]
+Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
 
@@ -81,8 +91,17 @@ Options:
               missing gets installed. Details: docs/configuration.md#updating
   --cloud     Also install the cloud CLIs aws, az, gcloud and terraform;
               pass it together with --upgrade to upgrade them too
+  --only PART Do only this part, on a machine that is already set up:
+              go (Go and the Go tools) or cloud (the cloud CLIs)
   -h, --help  Show this help and exit
 USAGE
+}
+
+# Report bad arguments with error $1
+function usage_error() {
+    echo "Error: $1" >&2
+    usage >&2
+    exit 2
 }
 
 function parse_args() {
@@ -90,18 +109,24 @@ function parse_args() {
         case "$1" in
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
+            --only)
+                case "${2:-}" in
+                    go | cloud) ONLY="$2" ;;
+                    *) usage_error "--only takes go or cloud" ;;
+                esac
+                shift
+                ;;
             -h | --help)
                 usage
                 exit 0
                 ;;
-            *)
-                echo "Error: Unknown argument: $1" >&2
-                usage >&2
-                exit 2
-                ;;
+            *) usage_error "Unknown argument: $1" ;;
         esac
         shift
     done
+    if [[ -n "${ONLY}" ]] && ((CLOUD == 1)); then
+        usage_error "--only and --cloud cannot be combined"
+    fi
 }
 
 # Succeeds (and says so) when installed tool $1 should be kept, i.e. without --upgrade
@@ -354,16 +379,22 @@ function go_is_recent_enough() {
 }
 
 function install_go_for_ubuntu() {
-    # Bootstrap go only; later versions are fetched by the go command via GOTOOLCHAIN
     export PATH="${GO_ROOT}/bin:${PATH}"
-    if go_is_recent_enough; then
+    # Bootstrap go only; later versions are fetched by the go command via GOTOOLCHAIN. So a plain
+    # --upgrade keeps this one too, and only --upgrade --only go replaces it with the latest.
+    if [[ "${ONLY}:${UPGRADE}" != go:1 ]] && go_is_recent_enough; then
         echo "Go $(go env GOVERSION) found, skip bootstrap"
         return
     fi
 
     local arch version tarball sha256 tmp_dir
-    arch="$(ubuntu_arch go)"
     version="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/VERSION?m=text' | head -n1)"
+    # local: the version of this go itself, not of a toolchain it would switch to
+    if [[ "$(GOTOOLCHAIN=local go env GOVERSION 2> /dev/null || true)" == "${version}" ]]; then
+        echo "${version} is the latest release, skip"
+        return
+    fi
+    arch="$(ubuntu_arch go)"
     tarball="${version}.linux-${arch}.tar.gz"
     sha256="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/dl/?mode=json' |
         jq -r --arg f "${tarball}" '.[].files[] | select(.filename == $f) | .sha256')"
@@ -442,7 +473,13 @@ function add_cloud_apt_repos() {
     add_apt_repo hashicorp hashicorp.asc "${hashicorp}/gpg" "${hashicorp} ${hashicorp_suite} main"
 }
 
-# install_pkgs_for_ubuntu added their apt repos (add_cloud_apt_repos) before its apt-get update
+# For --only cloud, which runs no install_pkgs_for_ubuntu
+function refresh_cloud_apt_repos() {
+    add_cloud_apt_repos
+    sudo apt-get update -y
+}
+
+# The apt repos were added before the apt-get update of an earlier step
 function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
@@ -487,7 +524,8 @@ function brew_bundle() {
     fi
 }
 
-function install_brew_go_uv_for_darwin() {
+# Homebrew itself; with --upgrade also its package lists
+function setup_brew() {
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
@@ -499,6 +537,10 @@ function install_brew_go_uv_for_darwin() {
     if ((UPGRADE == 1)); then
         brew update
     fi
+}
+
+function install_brew_go_uv_for_darwin() {
+    setup_brew
     # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
     # the later brew bundle from replacing it during that build
     grep -E '^brew "(go|uv)"$' packages/Brewfile | brew_bundle -
@@ -516,6 +558,18 @@ function install_pkgs_for_darwin() {
         brew uninstall --cask claude-code
     fi
     cat "${brewfiles[@]}" | brew_bundle -
+}
+
+# --only go
+function install_go_for_darwin() {
+    setup_brew
+    grep -E '^brew "go"$' packages/Brewfile | brew_bundle -
+}
+
+# --only cloud
+function install_cloud_pkgs_for_darwin() {
+    setup_brew
+    brew_bundle packages/Brewfile.cloud
 }
 
 ####### Python, install.py and the background Go tools build #######
@@ -538,12 +592,24 @@ function start_go_tools() {
     echo "Building the Go tools in the background; their output follows once they are done"
 }
 
-function run_install_py() {
-    local args=(-d -f -g -y)
+# Run install.py with the actions $@
+function install_py() {
+    local args=("$@" -y)
     if ((UPGRADE == 1)); then
         args+=(--upgrade)
     fi
     uv run --locked --no-dev install.py "${args[@]}"
+}
+
+function run_install_py() {
+    install_py -d -f -g
+}
+
+# --only go: no other step to run meanwhile, so the Go tools build in the foreground
+function run_go_tools() {
+    # uv is there on Ubuntu; the caller's PATH may lack it
+    export PATH="${HOME}/.local/bin:${PATH}"
+    install_py -t
 }
 
 function wait_go_tools() {
@@ -600,6 +666,24 @@ function plan_steps() {
     if ((UPGRADE == 1)); then
         missing="Install and upgrade" latest="Install the latest"
     fi
+    local ubuntu_cloud=(
+        "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
+        "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
+    )
+
+    case "${ONLY}:${DETECTED_OS}" in
+        go:Darwin) STEPS=("install_go_for_darwin|${missing} Go (packages/Brewfile)") ;;
+        go:Linux) STEPS=("install_go_for_ubuntu|${latest} Go (go.dev)") ;;
+        cloud:Darwin) STEPS=("install_cloud_pkgs_for_darwin|${missing} cloud CLIs (packages/Brewfile.cloud)") ;;
+        cloud:Linux) STEPS=("refresh_cloud_apt_repos|Add and refresh the cloud apt repos" "${ubuntu_cloud[@]}") ;;
+    esac
+    if [[ "${ONLY}" == go ]]; then
+        STEPS+=("run_go_tools|${missing} Go tools (install.py -t)")
+    fi
+    if [[ -n "${ONLY}" ]]; then
+        return
+    fi
+
     # Steps from here to wait_go_tools run while the Go tools compile
     go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
     case "${DETECTED_OS}" in
@@ -628,10 +712,7 @@ function plan_steps() {
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
             if ((CLOUD == 1)); then
-                STEPS+=(
-                    "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
-                    "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
-                )
+                STEPS+=("${ubuntu_cloud[@]}")
             fi
             ;;
     esac
@@ -651,15 +732,18 @@ function main() {
     detect_os
     plan_steps
 
-    local mode="install"
+    local mode="install" hint=" Open a new terminal to load the shell config."
     if ((UPGRADE == 1)); then
         mode="upgrade"
+    fi
+    if [[ -n "${ONLY}" ]]; then
+        mode+=" only ${ONLY}" hint=""
     fi
     heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
     run_steps "${STEPS[@]}"
 
     echo
-    heading "==> Done in $((SECONDS / 60))m$((SECONDS % 60))s (${mode}). Open a new terminal to load the shell config."
+    heading "==> Done in $(duration "${SECONDS}") (${mode}).${hint}"
     if ((UPGRADE == 0)); then
         echo "    Installed tools were kept as they are; 'make upgrade' also updates them."
     fi

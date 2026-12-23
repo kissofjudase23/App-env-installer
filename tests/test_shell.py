@@ -360,14 +360,18 @@ def test_github_release_asset_verifies_sha256(home, name, digest, error, downloa
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ([], "UPGRADE=0 CLOUD=0"),
-        (["--upgrade"], "UPGRADE=1 CLOUD=0"),
-        (["--cloud"], "UPGRADE=0 CLOUD=1"),
-        (["--cloud", "--upgrade"], "UPGRADE=1 CLOUD=1"),
+        ([], "UPGRADE=0 CLOUD=0 ONLY="),
+        (["--upgrade"], "UPGRADE=1 CLOUD=0 ONLY="),
+        (["--cloud"], "UPGRADE=0 CLOUD=1 ONLY="),
+        (["--cloud", "--upgrade"], "UPGRADE=1 CLOUD=1 ONLY="),
+        (["--only", "go", "--upgrade"], "UPGRADE=1 CLOUD=0 ONLY=go"),
+        (["--only", "cloud"], "UPGRADE=0 CLOUD=0 ONLY=cloud"),
     ],
 )
 def test_parse_args(home, args, expected):
-    script = 'source "$1"; shift; parse_args "$@"; echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD}"'
+    script = (
+        'source "$1"; shift; parse_args "$@"; echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD} ONLY=${ONLY}"'
+    )
     result = run_install_sh(script, home, *args)
     assert (result.returncode, result.stdout) == (0, f"{expected}\n"), result.stderr
 
@@ -376,15 +380,27 @@ def test_parse_args(home, args, expected):
 def test_parse_args_help(home, flag):
     result = run_install_sh('source "$1"; parse_args "$2"', home, flag)
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: bash install.sh [--upgrade] [--cloud]")
+    assert result.stdout.startswith(
+        "Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud]"
+    )
     assert result.stderr == ""
 
 
-def test_parse_args_rejects_unknown_argument(home):
-    result = run_install_sh('source "$1"; parse_args --bogus', home)
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--bogus"], "Unknown argument: --bogus"),
+        (["--only"], "--only takes go or cloud"),
+        (["--only", "python"], "--only takes go or cloud"),
+        (["--only", "go", "--cloud"], "--only and --cloud cannot be combined"),
+    ],
+    ids=["unknown", "only-without-part", "only-unknown-part", "only-and-cloud"],
+)
+def test_parse_args_rejects_bad_arguments(home, args, error):
+    result = run_install_sh('source "$1"; shift; parse_args "$@"', home, *args)
     assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr.startswith("Error: Unknown argument: --bogus\nUsage:")
+    assert result.stderr.startswith(f"Error: {error}\nUsage:")
 
 
 # uname reports $2; /etc/os-release is the fixture file $3
@@ -623,6 +639,18 @@ def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
     ], result.stderr
 
 
+@pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
+def test_run_go_tools_finds_uv_in_local_bin(home, args, flag):
+    # make go_upgrade may run in a shell without common.sh, which puts ~/.local/bin on PATH
+    uv = home / ".local/bin/uv"
+    uv.parent.mkdir(parents=True)
+    uv.write_text(UV_STUB)
+    uv.chmod(0o755)
+    script = 'source "$1"; shift; parse_args "$@"; run_go_tools'
+    result = run_install_sh(script, home, *args)
+    assert result.stdout == f"uv run --locked --no-dev install.py -t -y{flag}\n", result.stderr
+
+
 def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
     script = GO_TOOLS_SCRIPT + 'run_steps "start_go_tools|Start" "wait_go_tools|Wait"\n'
     result = run_install_sh(script, home, uv_stub, env={"GO_TOOLS_FAIL": "1"})
@@ -724,10 +752,34 @@ def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home):
     ],
     ids=["install", "upgrade"],
 )
-def test_install_brew_go_uv_for_darwin_takes_them_from_the_brewfile(home, args, expected):
-    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_brew_go_uv_for_darwin", *args)
+@pytest.mark.parametrize(
+    ("step", "brewfile"),
+    [
+        ("install_brew_go_uv_for_darwin", 'brew "go"\nbrew "uv"\n'),
+        ("install_go_for_darwin", 'brew "go"\n'),
+    ],
+    ids=["go-uv", "only-go"],
+)
+def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, step, brewfile):
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, step, *args)
     assert result.stdout.splitlines() == expected, result.stderr
-    assert (home / "Brewfile.1").read_text() == 'brew "go"\nbrew "uv"\n'
+    assert (home / "Brewfile.1").read_text() == brewfile
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], ["brew bundle install --no-upgrade --file=packages/Brewfile.cloud"]),
+        (
+            ["--upgrade"],
+            ["brew update", "brew bundle install --upgrade --file=packages/Brewfile.cloud"],
+        ),
+    ],
+    ids=["install", "upgrade"],
+)
+def test_install_cloud_pkgs_for_darwin(home, args, expected):
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_cloud_pkgs_for_darwin", *args)
+    assert result.stdout.splitlines() == expected, result.stderr
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it
@@ -816,9 +868,20 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
         "repo google-cloud-sdk cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg"
         " | https://packages.cloud.google.com/apt cloud-sdk main",
         f"repo hashicorp hashicorp.asc {hashicorp}/gpg | {hashicorp} S main",
-        # no apt-get update of its own: install_pkgs_for_ubuntu ran it after adding the repos
+        # no apt-get update of its own: an earlier step ran it after adding the repos
         f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags} {' '.join(packages)}",
     ], result.stderr
+
+
+def test_refresh_cloud_apt_repos_updates_after_adding_them(home):
+    script = """
+source "$1"
+add_cloud_apt_repos() { echo "cloud apt repos"; }
+sudo() { echo "sudo $*"; }
+refresh_cloud_apt_repos
+"""
+    result = run_install_sh(script, home)
+    assert result.stdout.splitlines() == ["cloud apt repos", "sudo apt-get update -y"]
 
 
 # The source line goes through `sudo tee > /dev/null`, so the stubs report on stderr
@@ -921,6 +984,8 @@ PATH="$2"
 go_version="$3"
 dl_json="$4"
 payload="$5"
+shift 5
+parse_args "$@"
 WORK_DIR="$(mktemp -d)"
 GO_ROOT=/nonexistent/go
 ubuntu_arch() { echo amd64; }
@@ -951,23 +1016,40 @@ def go_download_index(digest: str | None) -> str:
 
 
 @pytest.mark.parametrize(
-    ("go_version", "digest", "outcome"),
+    ("go_version", "digest", "args", "outcome"),
     [
-        ("go1.25.3", PAYLOAD_DIGEST, "skip"),
-        ("go1.20.14", PAYLOAD_DIGEST, "install"),
-        ("", PAYLOAD_DIGEST, "install"),
-        ("", None, "no-checksum"),
-        ("", f"sha256:{'0' * 64}", "mismatch"),
+        ("go1.25.3", PAYLOAD_DIGEST, [], "skip"),
+        # GOTOOLCHAIN fetches newer versions, so only --only go upgrades the bootstrap
+        ("go1.25.3", PAYLOAD_DIGEST, ["--upgrade"], "skip"),
+        ("go1.25.3", PAYLOAD_DIGEST, ["--only", "go"], "skip"),
+        ("go1.25.3", PAYLOAD_DIGEST, ["--upgrade", "--only", "go"], "install"),
+        ("go1.99.1", PAYLOAD_DIGEST, ["--upgrade", "--only", "go"], "latest"),
+        ("go1.20.14", PAYLOAD_DIGEST, [], "install"),
+        ("", PAYLOAD_DIGEST, [], "install"),
+        ("", None, [], "no-checksum"),
+        ("", f"sha256:{'0' * 64}", [], "mismatch"),
     ],
-    ids=["recent", "too-old", "missing", "no-checksum", "checksum-mismatch"],
+    ids=[
+        "recent",
+        "recent-upgrade",
+        "recent-only-go",
+        "recent-upgrade-only-go",
+        "latest-upgrade-only-go",
+        "too-old",
+        "missing",
+        "no-checksum",
+        "checksum-mismatch",
+    ],
 )
-def test_install_go_for_ubuntu_verifies_the_tarball(tmp_path, home, go_version, digest, outcome):
+def test_install_go_for_ubuntu(tmp_path, home, go_version, digest, args, outcome):
     path = tool_path(tmp_path, "sort", "head", "jq", "mktemp", "sha256sum", "dirname")
     index = go_download_index(digest and digest.removeprefix("sha256:"))
-    result = run_install_sh(GO_BOOTSTRAP_SCRIPT, home, path, go_version, index, PAYLOAD)
+    result = run_install_sh(GO_BOOTSTRAP_SCRIPT, home, path, go_version, index, PAYLOAD, *args)
     lines = result.stdout.splitlines()
     if outcome == "skip":
         assert (result.returncode, lines) == (0, [f"Go {go_version} found, skip bootstrap"])
+    elif outcome == "latest":
+        assert (result.returncode, lines) == (0, ["go1.99.1 is the latest release, skip"])
     elif outcome == "install":
         assert result.returncode == 0, result.stderr
         assert lines[0] == "Installing go1.99.1 to /nonexistent/go..."
@@ -1092,6 +1174,28 @@ def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_step
     ], result.stderr
 
 
+@pytest.mark.parametrize(
+    ("os_name", "only", "steps"),
+    [
+        ("Darwin", "go", ["install_go_for_darwin", "run_go_tools"]),
+        ("Linux", "go", ["install_go_for_ubuntu", "run_go_tools"]),
+        ("Darwin", "cloud", ["install_cloud_pkgs_for_darwin"]),
+        (
+            "Linux",
+            "cloud",
+            [
+                "refresh_cloud_apt_repos",
+                "install_cloud_pkgs_for_ubuntu",
+                "install_aws_cli_for_ubuntu",
+            ],
+        ),
+    ],
+)
+def test_plan_steps_only_runs_that_part(home, os_name, only, steps):
+    result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, "--upgrade", "--only", only)
+    assert result.stdout.splitlines() == steps, result.stderr
+
+
 # Each stub answers only for the expected user, so a wrong lookup prints nothing
 LOGIN_SHELL_SCRIPT = """
 source "$1"
@@ -1150,17 +1254,24 @@ run_steps "$@"
 def test_run_steps_prints_plan_then_numbered_steps(home):
     result = run_install_sh(STEPS_SCRIPT, home, "first|First step", "second|Second step")
     # stdout is a pipe here, so the headings carry no color codes
-    assert result.stdout.splitlines() == [
+    assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
         "    Steps:",
         "      1. First step",
         "      2. Second step",
         "",
         "==> [1/2] First step",
         "first ran",
+        "    [1/2] took 0m0s",
         "",
         "==> [2/2] Second step",
         "second ran",
+        "    [2/2] took 0m0s",
     ], result.stderr
+
+
+def test_duration(home):
+    result = run_install_sh('source "$1"; duration 59; duration 3725', home)
+    assert result.stdout.splitlines() == ["0m59s", "62m5s"], result.stderr
 
 
 def test_run_steps_names_the_failed_step(home):

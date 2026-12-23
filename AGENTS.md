@@ -15,6 +15,7 @@ Both scripts:
   - The single sync keeps the two install.py runs from syncing `.venv` together. It installs runtime deps only; `--inexact` keeps the dev group that the first `uv run` of a make target adds.
   - Near the end they run `uv run --locked --no-dev install.py -d -f -g -y`, then wait for the build, print its output and fail with its exit code. A build that a failed step (or Ctrl-C) left running is killed.
 - Add aws, az, gcloud and terraform only with `--cloud` / `-Cloud`.
+- With `--only go|cloud` / `-Only Go|Cloud`, run only that part, on a machine that is already set up (`make go_upgrade` and `make cloud_upgrade` add the upgrade flag): Go, then `install.py -t` in the foreground; or the cloud CLIs. On Ubuntu this is the only way to upgrade the Go bootstrap.
 - Run `main` / `Main` only when executed, so tests can `source` / dot-source them.
 
 `install.sh` (bash, `set -Eeuo pipefail`):
@@ -77,6 +78,7 @@ Both scripts:
 
 - Progress output: `install.sh` (`run_steps "func|Title" ...`), `install.ps1` (`Invoke-Step @{ Title; Action }`) and `install.py` (`run_steps` in `cli`) each build one step list, print it as the plan, then run each step under a `[i/N] Title` heading and name the step on failure.
   - A new step goes into that list, never as a bare call. The step functions themselves print no headings, only what they do or skip.
+  - After each step they print how long it took (`install.py` not in a dry run).
 - A new GitHub-hosted binary on Ubuntu reuses `github_release_asset` / `install_github_binary` in `install.sh`, which verify the sha256 digest from the GitHub API:
   - Call them directly, not inside `$(...)`.
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.
@@ -158,7 +160,7 @@ Safe testing of `install.py` without touching the real home:
 T=$(mktemp -d) && HOME=$T uv run install.py -d -y && ls -la $T; rm -rf $T
 ```
 
-Never run `install.sh`, `install.ps1`, `make install` or `make upgrade` for testing (they use sudo, brew/apt/winget, and chsh).
+Never run `install.sh`, `install.ps1`, `make install`, `make upgrade`, `make go_upgrade` or `make cloud_upgrade` for testing (they use sudo, brew/apt/winget, and chsh).
 
 ## Conventions
 
@@ -169,9 +171,9 @@ Never run `install.sh`, `install.ps1`, `make install` or `make upgrade` for test
 - CI:
   - [ci.yml](.github/workflows/ci.yml) runs ruff, pytest and the dry run on ubuntu + macos + windows; shellcheck, shfmt and actionlint on ubuntu only, PSScriptAnalyzer on windows only.
   - The real installs run only in [install-ubuntu.yml](.github/workflows/install-ubuntu.yml), [install-macos.yml](.github/workflows/install-macos.yml) and [install-windows.yml](.github/workflows/install-windows.yml):
-    - install-ubuntu: `install.sh --cloud`, then `--upgrade --cloud` and `make check`, in Ubuntu 24.04 and 26.04 containers on x64 and arm64 runners.
-    - install-macos: `install.sh --cloud`, then `--upgrade --cloud`, on a macOS runner.
-    - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud` and `make check`, on a Windows runner.
+    - install-ubuntu: `install.sh --cloud`, then `--upgrade --cloud`, `make go_upgrade cloud_upgrade` and `make check`, in Ubuntu 24.04 and 26.04 containers on x64 and arm64 runners.
+    - install-macos: `install.sh --cloud`, then `--upgrade --cloud` and `make go_upgrade cloud_upgrade`, on a macOS runner.
+    - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud`, `make go_upgrade cloud_upgrade` and `make check`, on a Windows runner.
   - They run weekly, and on push to `master` / PRs only when their `paths` filters match. Keep each workflow's `paths: &paths` list (reused by `pull_request` through the anchor) in sync with the files that affect installation or its Verify step; files that only affect tests or linting stay out, since ci.yml checks them on every push.
   - Their `cancel-in-progress` applies to pull requests only, so a push to `master` never cancels the weekly run. ci.yml cancels any older run of the same ref, `workflow_dispatch` ones too.
   - Actions are pinned by commit SHA with a version comment.

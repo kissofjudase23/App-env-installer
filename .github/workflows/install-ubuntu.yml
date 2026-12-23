@@ -69,6 +69,9 @@ jobs:
       - name: Re-run with --upgrade
         run: bash install.sh --upgrade --cloud
 
+      - name: Upgrade only Go, then only the cloud CLIs
+        run: make go_upgrade cloud_upgrade
+
       - name: Verify
         run: |
           source install.sh

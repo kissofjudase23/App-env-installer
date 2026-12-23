@@ -1,6 +1,6 @@
 
 
-.PHONY: help install upgrade sync lint format test shellcheck shfmt format-shell actionlint pslint check
+.PHONY: help install upgrade go_upgrade cloud_upgrade sync lint format test shellcheck shfmt format-shell actionlint pslint check
 
 .DEFAULT_GOAL := help
 
@@ -17,23 +17,35 @@ SHELL := pwsh.exe
 .SHELLFLAGS := -NoProfile -NonInteractive -Command
 
 help: ##w Show available targets and their descriptions (default target)
-	@Select-String -Path $(firstword $(MAKEFILE_LIST)) -Pattern '^([a-zA-Z_-]+):.*##w? (.*)' | ForEach-Object { '  {0,-12} {1}' -f $$_.Matches[0].Groups[1].Value, $$_.Matches[0].Groups[2].Value }
+	@Select-String -Path $(firstword $(MAKEFILE_LIST)) -Pattern '^([a-zA-Z_-]+):.*##w? (.*)' | ForEach-Object { '  {0,-13} {1}' -f $$_.Matches[0].Groups[1].Value, $$_.Matches[0].Groups[2].Value }
 
 install: ##w Full bootstrap: winget packages, Python via uv (.python-version), install.py -a -y (modifies $HOME); CLOUD=1 adds the cloud CLIs
 	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 $(if $(filter 1,$(CLOUD)),-Cloud)
 
 upgrade: ##w Like install, but also upgrade what is already installed (install.ps1 -Upgrade; see docs/configuration.md#updating)
 	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade $(if $(filter 1,$(CLOUD)),-Cloud)
+
+go_upgrade: ##w Upgrade only Go, then the Go tools (install.ps1 -Upgrade -Only Go)
+	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only Go
+
+cloud_upgrade: ##w Upgrade only the cloud CLIs (aws, az, gcloud, terraform), installing missing ones (install.ps1 -Upgrade -Only Cloud)
+	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only Cloud
 else
 help: ##u Show available targets and their descriptions (default target)
 	@grep -E '^[a-zA-Z_-]+:.*##u? ' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*##u? "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+		awk 'BEGIN {FS = ":.*##u? "}; {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
 
 install: ##u Full bootstrap: OS packages (brew/apt), Python via uv (.python-version), install.py -a -y, chsh to zsh (uses sudo, modifies $HOME); CLOUD=1 adds the cloud CLIs
 	bash install.sh $(if $(filter 1,$(CLOUD)),--cloud)
 
 upgrade: ##u Like install, but also upgrade what is already installed (bash install.sh --upgrade; see docs/configuration.md#updating)
 	bash install.sh --upgrade $(if $(filter 1,$(CLOUD)),--cloud)
+
+go_upgrade: ##u Upgrade only Go, then the Go tools (bash install.sh --upgrade --only go)
+	bash install.sh --upgrade --only go
+
+cloud_upgrade: ##u Upgrade only the cloud CLIs (aws, az, gcloud, terraform), installing missing ones (bash install.sh --upgrade --only cloud)
+	bash install.sh --upgrade --only cloud
 endif
 
 sync: ## Create/update .venv with Python deps pinned in uv.lock (uv sync)
