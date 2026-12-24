@@ -102,12 +102,13 @@ function Assert-Windows {
 }
 
 # Which of the package $Ids winget must not upgrade now. Copilot CLI updates its portable exe in place,
-# so winget refuses to remove the "modified" package; the installers of PowerShell 7 (MSI) and Windows
-# Terminal (MSIX) cannot replace a running pwsh, or would close the terminal this script runs in.
+# so winget refuses to remove the "modified" package; gcloud's installer records no version, so winget
+# cannot tell that it is outdated and Invoke-GcloudUpdate upgrades it; the installers of PowerShell 7
+# (MSI) and Windows Terminal (MSIX) cannot replace a running pwsh, or would close the terminal this
+# script runs in.
 function Get-WingetUpgradeSkip {
     param([string[]] $Ids = @())
-    $skip = @()
-    if ($Ids -contains 'GitHub.Copilot') { $skip += 'GitHub.Copilot' }
+    $skip = @('GitHub.Copilot', 'Google.CloudSDK' | Where-Object { $Ids -contains $_ })
     $running = [ordered]@{
         'Microsoft.PowerShell' = @('pwsh', 'close every pwsh, then from cmd run: winget upgrade Microsoft.PowerShell')
         'Microsoft.WindowsTerminal' = @(
@@ -179,6 +180,39 @@ function Install-WingetPackage {
     Invoke-WingetImport $File -Ids @($ids | Where-Object { $skip -notcontains $_ })
 }
 
+# Upgrade gcloud with its own updater, which cannot replace the Python it runs on, so it gets Google's
+# copy of that; it also needs admin rights, because winget installs gcloud into Program Files
+function Invoke-GcloudUpdate {
+    $gcloud = Get-Command gcloud.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if (-not $gcloud) {
+        Write-Host 'skip: gcloud is not on PATH'
+        return
+    }
+    $outdated = Invoke-Native gcloud.cmd @(
+        'components', 'list', '--filter', 'state.name:Update', '--format', 'value(id)')
+    if (-not $outdated) {
+        Write-Host 'skip: gcloud is up to date'
+        return
+    }
+    $oldTmpDir = $env:TMPDIR
+    # TMPDIR is where the copy goes, so removing this directory removes nothing else
+    $env:TMPDIR = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-gcloud-$PID"
+    $null = New-Item $env:TMPDIR -ItemType Directory
+    try {
+        $python = Invoke-Native gcloud.cmd @('components', 'copy-bundled-python')
+        $update = "set `"CLOUDSDK_PYTHON=$python`"&& `"$gcloud`" components update --quiet"
+        Write-Host "Upgrading $($outdated -join ', ') in a new window; approve the administrator prompt"
+        $process = Start-Process $env:ComSpec -ArgumentList "/c `"$update`"" -Verb RunAs -Wait -PassThru
+        if ($process.ExitCode -ne 0) {
+            throw "'gcloud components update' failed with exit code $($process.ExitCode); " +
+                "see the newest file under $env:APPDATA\gcloud\logs"
+        }
+    } finally {
+        Remove-Item $env:TMPDIR -Recurse -Force -ErrorAction SilentlyContinue
+        $env:TMPDIR = $oldTmpDir
+    }
+}
+
 # winget installers update the registry PATH, not this session's
 function Sync-SessionPath {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -245,11 +279,17 @@ function Get-InstallStep {
     param([switch] $Upgrade, [switch] $Cloud, [string] $Only)
     $verb = 'Install missing'
     if ($Upgrade) { $verb = 'Install and upgrade' }
-    $cloudStep = @{
-        Title = "$verb cloud CLIs (packages\winget-cloud-packages.json)"
-        Action = { Install-WingetPackage -File $CloudPackagesFile -Upgrade:$Upgrade }
+    $cloudSteps = @(@{
+            Title = "$verb cloud CLIs (packages\winget-cloud-packages.json)"
+            Action = { Install-WingetPackage -File $CloudPackagesFile -Upgrade:$Upgrade }
+        })
+    if ($Upgrade) {
+        $cloudSteps += @{
+            Title = 'Upgrade gcloud with its own updater (gcloud components update)'
+            Action = { Sync-SessionPath; Invoke-GcloudUpdate }
+        }
     }
-    if ($Only -eq 'Cloud') { return $cloudStep }
+    if ($Only -eq 'Cloud') { return $cloudSteps }
     if ($Only -eq 'Go') {
         # No other step to run meanwhile, so the Go tools build in the foreground
         return @(
@@ -279,7 +319,7 @@ function Get-InstallStep {
             Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
         }
     )
-    if ($Cloud) { $steps += $cloudStep }
+    if ($Cloud) { $steps += $cloudSteps }
     $steps += @(
         @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
         @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },

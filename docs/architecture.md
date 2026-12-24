@@ -23,7 +23,7 @@ Both scripts:
 - `detect_os` reads `OS_RELEASE` (`/etc/os-release`) and refuses Ubuntu older than 24.04. `plan_steps` builds the step list.
 - macOS:
   - Installs Homebrew if missing, then bundles the `go` and `uv` lines of `packages/Brewfile` (`install_brew_go_uv_for_darwin`; `--upgrade` runs `brew update` first).
-  - After starting the Go tools build, runs `brew bundle` of the whole `packages/Brewfile`. `--cloud` appends `packages/Brewfile.cloud` to the same `brew bundle --file=-`: one batch, whose downloads run concurrently.
+  - After starting the Go tools build, runs `brew bundle` of the whole `packages/Brewfile`. `--cloud` appends `packages/Brewfile.cloud` to the same `brew bundle --file=-`: one batch, whose downloads run concurrently. `gcloud-cli` is `greedy: true` there, because brew never upgrades casks marked as updating themselves otherwise.
   - Before that bundle, uninstalls the `claude-code` cask an older Brewfile installed: it conflicts with `claude-code@latest`, and `brew bundle` would fail.
 - Ubuntu, in order:
   - Adds the gh apt repo, and with `--cloud` the Microsoft, Google and HashiCorp ones (`add_cloud_apt_repos`, `add_apt_repo`), before the one `apt-get update`. `apt_suite` falls back to `noble` while a vendor lacks the running codename.
@@ -44,6 +44,7 @@ Both scripts:
 - `-Upgrade` imports the packages `Get-WingetUpgradeSkip` names with `--no-upgrade` (install only) and the rest without it (install + upgrade), one pass each.
   - `Invoke-WingetImport` imports the IDs it is given, writing a subset file unless that is the whole file. `Get-WingetUpgradeSkip` gets only that file's IDs, so `-Cloud` prints no skip message twice.
   - `GitHub.Copilot` is skipped: its portable exe updates itself, so winget refuses to remove the "modified" package.
+  - `Google.CloudSDK` is skipped: its installer records no version, so winget never finds it outdated. With `-Upgrade`, `Invoke-GcloudUpdate` runs after the cloud import instead: when `gcloud components list` shows an update, it runs `gcloud components update` elevated (winget installs gcloud into Program Files) on a copy of gcloud's Python, which the update replaces.
   - `Microsoft.PowerShell` is skipped while any pwsh runs: its MSI cannot replace a running pwsh.
   - `Microsoft.WindowsTerminal` is skipped while it runs: its MSIX upgrade would close the terminal the installer runs in.
 - `-Cloud` imports [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) the same way (`Install-WingetPackage -File`).

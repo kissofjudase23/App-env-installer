@@ -64,7 +64,15 @@ jobs:
           # make comes from winget-packages.json, which adds it to the registry PATH only
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
             [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:Path"
+          # The gcloud installed above is the latest; put an older one back, so there is one to upgrade
+          $env:CLOUDSDK_PYTHON = gcloud.cmd components copy-bundled-python
+          gcloud.cmd components update --version 590.0.0 --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'could not downgrade gcloud' }
+          $env:CLOUDSDK_PYTHON = $null
           make go_upgrade cloud_upgrade
+          if ($LASTEXITCODE -ne 0) { throw 'make go_upgrade cloud_upgrade failed' }
+          $outdated = gcloud.cmd components list --filter state.name:Update --format 'value(id)'
+          if ($LASTEXITCODE -ne 0 -or $outdated) { throw "gcloud is still outdated: $outdated" }
 
       - name: Verify
         run: |

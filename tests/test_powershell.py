@@ -323,11 +323,12 @@ def test_install_ps1_refuses_to_run_outside_windows(home):
 WINGET_SCRIPT = """
 . '{install}'
 function Get-WingetUpgradeSkip($Ids) {{
-    @('GitHub.Copilot', 'Microsoft.PowerShell') | Where-Object {{ $Ids -contains $_ }}
+    'GitHub.Copilot', 'Google.CloudSDK', 'Microsoft.PowerShell' |
+        Where-Object {{ $Ids -contains $_ }}
 }}
 function Invoke-Native($Command, $Arguments) {{
     $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
-    $ids = (Get-Content $file -Raw | ConvertFrom-Json).Sources.Packages.PackageIdentifier
+    $ids = @((Get-Content $file -Raw | ConvertFrom-Json).Sources.Packages.PackageIdentifier)
     $pwsh = $ids -contains 'Microsoft.PowerShell'
     $copilot = $ids -contains 'GitHub.Copilot'
     Write-Output "$($Arguments -contains '--no-upgrade') $pwsh $copilot $($ids.Count)"
@@ -388,12 +389,15 @@ def test_install_ps1_imports_toolchain_apart_from_the_rest(home, flag, expected)
 
 
 def test_install_ps1_imports_cloud_packages_from_their_own_file(home):
-    # Nothing in the cloud list is skipped, so -Upgrade needs a single import
+    # gcloud is only installed if missing (Invoke-GcloudUpdate upgrades it), the rest also upgraded
     packages = INSTALL_PS1.parent / "packages" / "winget-cloud-packages.json"
     total = packages.read_text().count("PackageIdentifier")
     script = WINGET_SCRIPT.format(install=INSTALL_PS1, flag="-File $CloudPackagesFile -Upgrade")
     result = run_pwsh(script, home)
-    assert result.stdout.splitlines() == [f"False False False {total}"], result.stderr
+    assert result.stdout.splitlines() == [
+        "True False False 1",
+        f"False False False {total - 1}",
+    ], result.stderr
 
 
 SUBSET_NAME_SCRIPT = """
@@ -440,10 +444,14 @@ MAIN_IDS = ["Git.Git", "Microsoft.PowerShell", "Microsoft.WindowsTerminal", "Git
             ["pwsh", "WindowsTerminal"],
             ["GitHub.Copilot", "Microsoft.PowerShell", "Microsoft.WindowsTerminal"],
         ),
-        # the cloud list has none of them: nothing to skip, and nothing printed
-        (["Amazon.AWSCLI"], ["pwsh", "WindowsTerminal"], []),
+        # the cloud list has neither of the two: nothing printed
+        (
+            ["Amazon.AWSCLI", "Google.CloudSDK"],
+            ["pwsh", "WindowsTerminal"],
+            ["Google.CloudSDK"],
+        ),
     ],
-    ids=["idle", "pwsh", "terminal", "both", "other-file"],
+    ids=["idle", "pwsh", "terminal", "both", "cloud-file"],
 )
 def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, running, expected):
     script = UPGRADE_SKIP_SCRIPT.format(
@@ -454,8 +462,9 @@ def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, runnin
     skipped = [line for line in lines if not line.startswith("Skip upgrading ")]
     announced = [line.split()[2] for line in lines if line.startswith("Skip upgrading ")]
     assert skipped == expected, result.stderr
-    # one message per running package; Copilot CLI, which updates itself, is skipped silently
-    assert announced == [pkg for pkg in expected if pkg != "GitHub.Copilot"], result.stderr
+    # one message per running package; the two with their own updater are skipped silently
+    silent = ("GitHub.Copilot", "Google.CloudSDK")
+    assert announced == [pkg for pkg in expected if pkg not in silent], result.stderr
 
 
 @pytest.mark.parametrize(
@@ -474,6 +483,8 @@ def test_install_ps1_only_takes_one_known_part(home, flags, expected):
     assert result.stdout.splitlines() == [expected], result.stderr
 
 
+GCLOUD_STEP = "Upgrade gcloud with its own updater (gcloud components update)"
+
 # Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them; {run} selects
 # the steps to run by title
 INSTALL_STEP_SCRIPT = """
@@ -485,6 +496,7 @@ function Install-WingetPackage {{
 }}
 function Invoke-Native($Command, $Arguments) {{ Write-Output "$Command $Arguments" }}
 function Sync-SessionPath {{ }}
+function Invoke-GcloudUpdate {{ Write-Output 'update gcloud' }}
 $Upgrade = {upgrade}
 $steps = @(Get-InstallStep {flags})
 $steps.Title
@@ -516,6 +528,8 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, up
     if cloud:
         titles.append(f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)")
         imports.append(f"import winget-cloud-packages.json {upgrade} only= except=")
+        if upgrade:
+            titles.append(GCLOUD_STEP)
     assert result.stdout.splitlines() == [
         *titles,
         "Reload PATH from the registry",
@@ -545,9 +559,76 @@ def test_install_ps1_only_runs_that_part(home, only, upgrade):
     else:
         expected = [
             f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)",
+            *([GCLOUD_STEP] if upgrade else []),
             f"import winget-cloud-packages.json {upgrade} only= except=",
+            *(["update gcloud"] if upgrade else []),
         ]
     assert result.stdout.splitlines() == expected, result.stderr
+
+
+# gcloud and the elevated process are stubs; like gcloud, the stub puts its Python "copy" in TMPDIR
+GCLOUD_SCRIPT = """
+. '{install}'
+$env:TMPDIR = 'before'
+$env:ComSpec = 'cmd.exe'
+function Invoke-Native($Command, $Arguments) {{
+    if ($Arguments -contains 'list') {{ return @({outdated}) }}
+    $script:copy = $env:TMPDIR
+    New-Item (Join-Path $copy 'python.exe') -ItemType File | Select-Object -ExpandProperty FullName
+}}
+function Start-Process($FilePath, $ArgumentList, $Verb, [switch] $Wait, [switch] $PassThru) {{
+    Write-Host "$FilePath $ArgumentList | $Verb $Wait | $(Test-Path (Join-Path $copy 'python.exe'))"
+    [pscustomobject]@{{ ExitCode = {code} }}
+}}
+$copy = $null
+try {{ Invoke-GcloudUpdate 6>&1 }} catch {{ "error: $_" }}
+"TMPDIR=$env:TMPDIR, copy=$copy, left behind=$($copy -and (Test-Path $copy))"
+"""
+
+
+@pytest.fixture
+def gcloud_dir(tmp_path):
+    # with a space, like Program Files
+    path = tmp_path / "Cloud SDK"
+    path.mkdir()
+    (path / "gcloud.cmd").touch(mode=0o755)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("on_path", "message"),
+    [(False, "skip: gcloud is not on PATH"), (True, "skip: gcloud is up to date")],
+    ids=["missing", "up-to-date"],
+)
+def test_install_ps1_leaves_gcloud_alone(home, gcloud_dir, on_path, message):
+    # No administrator prompt when there is nothing to upgrade
+    script = GCLOUD_SCRIPT.format(install=INSTALL_PS1, outdated="", code=0)
+    result = run_pwsh(script, home, path=str(gcloud_dir) if on_path else "")
+    assert result.stdout.splitlines() == [
+        message,
+        "TMPDIR=before, copy=, left behind=False",
+    ], result.stderr
+
+
+@pytest.mark.parametrize("code", [0, 3], ids=["ok", "failed"])
+def test_install_ps1_upgrades_outdated_gcloud_as_administrator(home, gcloud_dir, code):
+    script = GCLOUD_SCRIPT.format(install=INSTALL_PS1, outdated="'core', 'bq'", code=code)
+    result = run_pwsh(script, home, path=str(gcloud_dir))
+    prompt, start, *error, end = result.stdout.splitlines()
+    assert prompt.startswith("Upgrading core, bq in a new window"), result.stderr
+    copy = re.fullmatch(
+        r"TMPDIR=before, copy=(.*app-env-installer-gcloud-\d+), left behind=False", end
+    )
+    assert copy, result.stdout
+    # runs on the copy of gcloud's Python, never on the one that the update replaces
+    python = f"{copy[1]}{os.sep}python.exe"
+    gcloud = gcloud_dir / "gcloud.cmd"
+    command = f'set "CLOUDSDK_PYTHON={python}"&& "{gcloud}" components update --quiet'
+    assert start == f'cmd.exe /c "{command}" | RunAs True | True'
+    if code == 0:
+        assert error == []
+    else:
+        assert error[0].startswith("error: 'gcloud components update' failed with exit code 3")
 
 
 # Start-Process is replaced by a stub that writes the build's output to its log files and returns
