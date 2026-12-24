@@ -6,4 +6,5 @@ brew "awscli"
 brew "hashicorp/tap/terraform"
 
 cask "azure-cli"
-cask "gcloud-cli"
+# greedy: brew leaves casks that update themselves alone, but gcloud only does so when told to
+cask "gcloud-cli", greedy: true

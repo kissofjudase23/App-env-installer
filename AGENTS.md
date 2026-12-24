@@ -93,7 +93,7 @@ Never run `install.sh`, `install.ps1`, `make install`, `make upgrade`, `make go_
   - The real installs run only in [install-ubuntu.yml](.github/workflows/install-ubuntu.yml), [install-macos.yml](.github/workflows/install-macos.yml) and [install-windows.yml](.github/workflows/install-windows.yml):
     - install-ubuntu: `install.sh --cloud`, then `--upgrade --cloud`, `make go_upgrade cloud_upgrade` and `make check`, in Ubuntu 24.04 and 26.04 containers on x64 and arm64 runners.
     - install-macos: `install.sh --cloud`, then `--upgrade --cloud` and `make go_upgrade cloud_upgrade`, on a macOS runner.
-    - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud`, `make go_upgrade cloud_upgrade` and `make check`, on a Windows runner.
+    - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud`, `make go_upgrade cloud_upgrade` (with an older gcloud put back first, which it must upgrade) and `make check`, on a Windows runner.
   - They run weekly, and on push to `master` / PRs only when their `paths` filters match. Keep each workflow's `paths: &paths` list (reused by `pull_request` through the anchor) in sync with the files that affect installation or its Verify step; files that only affect tests or linting stay out, since ci.yml checks them on every push.
   - Their `cancel-in-progress` applies to pull requests only, so a push to `master` never cancels the weekly run. ci.yml cancels any older run of the same ref, `workflow_dispatch` ones too.
   - Actions are pinned by commit SHA with a version comment.
