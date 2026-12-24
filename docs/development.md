@@ -44,6 +44,26 @@ uv run --with pytest-cov pytest tests/test_install.py --cov=install --cov-branch
 
 Python deps and tool config live in [pyproject.toml](../pyproject.toml); `uv.lock` pins versions.
 
+## Measuring performance
+
+**Installers**: every step prints how long it took (`[3/9] took 1m5s`), also in the logs of the install workflows. The Go tools build in the background until the step *Wait for the Go tools build*; as long as that step has to wait, speeding up the steps before it does not shorten the install. On Windows, `winget --logs` opens the folder with winget's logs, whose timestamps show the time per package.
+
+**Shell startup** on macOS and Linux, as the total of 10 starts (also for `bash`):
+
+```bash
+time (for _ in {1..10}; do zsh -i -c exit; done)
+```
+
+In PowerShell 7, as the average of 10 starts in ms, first without a profile and then with this repo's (`-Command` does not load PSReadLine, which every interactive window does):
+
+```powershell
+foreach ($load in '', ". '$PWD\assets\shell\profile.ps1'") {
+    (1..10 | ForEach-Object {
+        (Measure-Command { pwsh -NoProfile -NonInteractive -Command "Import-Module PSReadLine; $load" }).TotalMilliseconds
+    } | Measure-Object -Average).Average
+}
+```
+
 ## CI
 
 | Workflow | Runs on | Triggers | What it does |
