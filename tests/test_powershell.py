@@ -569,7 +569,7 @@ def test_install_ps1_only_runs_that_part(home, only, upgrade):
 # gcloud and the elevated process are stubs; like gcloud, the stub puts its Python "copy" in TMPDIR
 GCLOUD_SCRIPT = """
 . '{install}'
-$env:TMPDIR = 'before'
+$env:TMPDIR = $HOME
 $env:ComSpec = 'cmd.exe'
 function Invoke-Native($Command, $Arguments) {{
     if ($Arguments -contains 'list') {{ return @({outdated}) }}
@@ -582,7 +582,7 @@ function Start-Process($FilePath, $ArgumentList, $Verb, [switch] $Wait, [switch]
 }}
 $copy = $null
 try {{ Invoke-GcloudUpdate 6>&1 }} catch {{ "error: $_" }}
-"TMPDIR=$env:TMPDIR, copy=$copy, left behind=$($copy -and (Test-Path $copy))"
+"restored=$($env:TMPDIR -eq $HOME), copy=$copy, left behind=$($copy -and (Test-Path $copy))"
 """
 
 
@@ -606,7 +606,7 @@ def test_install_ps1_leaves_gcloud_alone(home, gcloud_dir, on_path, message):
     result = run_pwsh(script, home, path=str(gcloud_dir) if on_path else "")
     assert result.stdout.splitlines() == [
         message,
-        "TMPDIR=before, copy=, left behind=False",
+        "restored=True, copy=, left behind=False",
     ], result.stderr
 
 
@@ -617,7 +617,7 @@ def test_install_ps1_upgrades_outdated_gcloud_as_administrator(home, gcloud_dir,
     prompt, start, *error, end = result.stdout.splitlines()
     assert prompt.startswith("Upgrading core, bq in a new window"), result.stderr
     copy = re.fullmatch(
-        r"TMPDIR=before, copy=(.*app-env-installer-gcloud-\d+), left behind=False", end
+        r"restored=True, copy=(.*app-env-installer-gcloud-\d+), left behind=False", end
     )
     assert copy, result.stdout
     # runs on the copy of gcloud's Python, never on the one that the update replaces
