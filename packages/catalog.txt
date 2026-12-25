@@ -1,12 +1,12 @@
 # What install.sh and install.ps1 install, by group. They print it before they install anything and
-# with --list / -List, and --only and --skip take its groups. The package lists next to this file
-# and config.yaml name the packages; a test checks that each of them is in here exactly once.
+# with --list / -List, and --with, --skip and --only take its groups. The package lists next to this
+# file and config.yaml name the packages; a test checks that each of them is in here exactly once.
 #
 # [group] Title | "optional" when the group is only installed on request
 # name | what it is for | source:id ...
 #
 # An item exists on the OSes that one of its sources belongs to:
-#   macOS    brew, cask (Brewfile, Brewfile.cloud)
+#   macOS    brew, cask (Brewfile, Brewfile.cloud, Brewfile.optional)
 #   Ubuntu   apt (apt-packages.txt, apt-cloud-packages.txt), direct (downloaded by install.sh)
 #   Windows  winget (winget-packages.json, winget-cloud-packages.json), pwsh (PowerShell modules)
 #   all      go (go_tools), dotfiles
@@ -51,6 +51,7 @@ yq               | Query and edit YAML                                  | brew:y
 gh               | GitHub pull requests, issues and CI                  | brew:gh apt:gh winget:GitHub.cli
 delta            | Readable, highlighted git diffs                      | brew:git-delta direct:delta winget:dandavison.delta
 tig              | Browse git history in the terminal                   | brew:tig apt:tig
+lazygit          | Stage, commit and rebase in a terminal UI            | brew:lazygit direct:lazygit winget:JesseDuffield.lazygit
 
 [editor] Editor and code checks
 neovim           | Text editor (replaces vim)                           | brew:neovim direct:nvim winget:Neovim.Neovim
@@ -67,11 +68,12 @@ dlv              | Go debugger                                          | go:git
 
 [ai] AI assistants
 Claude Desktop   | Claude desktop app                                   | cask:claude
-Claude Code      | Claude coding agent in the terminal                  | cask:claude-code@latest winget:Anthropic.ClaudeCode
-Copilot CLI      | GitHub Copilot in the terminal                       | cask:copilot-cli winget:GitHub.Copilot
+Claude Code      | Claude coding agent in the terminal                  | cask:claude-code@latest apt:claude-code winget:Anthropic.ClaudeCode
+Copilot CLI      | GitHub Copilot in the terminal                       | cask:copilot-cli direct:copilot winget:GitHub.Copilot
 
 [system] System and network
 btop             | Watch CPU, memory and processes (replaces top)       | brew:btop apt:btop
+hyperfine        | Measure how long commands take                       | brew:hyperfine apt:hyperfine winget:sharkdp.hyperfine
 dig              | Look up DNS records                                  | apt:bind9-dnsutils
 nc               | Test network connections                             | apt:netcat-openbsd
 openssl          | Certificates and encryption                          | apt:openssl winget:ShiningLight.OpenSSL.Light
@@ -86,3 +88,10 @@ aws              | Amazon Web Services                                  | brew:a
 az               | Microsoft Azure                                      | cask:azure-cli apt:azure-cli winget:Microsoft.AzureCLI
 gcloud           | Google Cloud                                         | cask:gcloud-cli apt:google-cloud-cli winget:Google.CloudSDK
 terraform        | Set up cloud resources from config files             | brew:hashicorp/tap/terraform apt:terraform winget:Hashicorp.Terraform
+
+[apps] Desktop apps | optional
+iTerm2           | Terminal app with split panes and profiles           | cask:iterm2
+Docker Desktop   | Run containers                                       | cask:docker-desktop
+
+[pwsh] PowerShell | optional
+PowerShell 7     | Runs this repo's PowerShell tests                    | brew:powershell

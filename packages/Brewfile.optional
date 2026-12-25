@@ -1,0 +1,7 @@
+# Optional groups of catalog.txt, installed only on request: in install.sh's menu or with --with
+# apps
+cask "docker-desktop"
+cask "iterm2"
+
+# pwsh
+brew "powershell"

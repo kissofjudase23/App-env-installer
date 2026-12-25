@@ -92,8 +92,8 @@ jobs:
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
             [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:Path"
-          foreach ($tool in 'actionlint', 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go', 'jq',
-              'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'yq',
+          foreach ($tool in 'actionlint', 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go',
+              'hyperfine', 'jq', 'lazygit', 'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'yq',
               'zoxide') {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool not on PATH" }
           }

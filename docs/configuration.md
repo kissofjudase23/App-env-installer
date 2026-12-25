@@ -111,6 +111,8 @@ On a terminal, `bash install.sh` (Windows: `install.ps1`) without options first 
       2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
       ...
      10 [ ] cloud   +aws, +az, +gcloud, +terraform
+     11 [ ] apps    +iTerm2, +Docker Desktop
+     12 [ ] pwsh    +PowerShell 7
 
     Type numbers to switch groups, l to list the packages or q to quit.
     Press Enter to install:
@@ -122,12 +124,14 @@ To choose for one run only, pass the names of the groups:
 
 ```bash
 bash install.sh --skip ai,fonts          # everything but these
+bash install.sh --with apps              # these optional ones too
 bash install.sh --only git,search        # only these
 bash install.sh --upgrade --only go      # with --upgrade, also upgrade them
 ```
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -With cloud
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Only git,search
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
 ```
@@ -135,12 +139,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
 - Add `--list` (`-List`) to see what a choice covers without installing it.
 - `core` has the tools the installers and `make` targets need. It cannot be skipped, and `--only` adds what is missing of it.
 - `shell` includes the dotfiles, oh-my-zsh and, on macOS and Ubuntu, making zsh the login shell. `go` includes the Go tools.
-- `cloud` is only installed on request: in the menu, with `--cloud` or with `--only cloud` ([details](#optional-cloud-clis)).
+- `cloud` ([details](#optional-cloud-clis)) and, on macOS, `apps` and `pwsh` ([details](macos.md#optional-groups)) are only installed on request: in the menu, with `--with` or with `--only`. `--cloud` is short for `--with cloud`.
 - Leaving a group out never uninstalls it.
 
 ## Optional cloud CLIs
 
-`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--only cloud` installs nothing else):
+`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--cloud` is the same as `--with cloud`, and `--only cloud` installs nothing else):
 
 ```bash
 bash install.sh --cloud              # or: make install CLOUD=1
@@ -168,11 +172,11 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 
 | Component | Plain re-run | With `--upgrade` |
 | --- | --- | --- |
-| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones |
+| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones, except Copilot CLI, which updates itself |
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
-| fzf, eza, delta, starship, yq, actionlint, Neovim (Ubuntu) | Installs eza, delta, starship, yq and actionlint when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
+| fzf, eza, delta, starship, yq, lazygit, actionlint, Copilot CLI, Neovim (Ubuntu) | Installs eza, delta, starship, yq, lazygit, actionlint and Copilot CLI when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
 | Go in `/usr/local/go` (Ubuntu) | Installs it if `go` is missing or older than 1.21 | Same, because projects get newer Go versions through `GOTOOLCHAIN`; `make go_upgrade` ([below](#upgrading-only-go-or-only-the-cloud-clis)) replaces it with the latest release |
 | Go tools | Installs those missing from the Go bin directory (`go env GOBIN`, or `bin` under the first `GOPATH` entry; default `~/go/bin`) | Also rebuilds installed ones whose module is older than the version in `config.yaml` (e.g. `@latest`, looked up with one `go list -m`) or that an older Go built; up-to-date ones are skipped |
 | Cloud CLIs, only with `--cloud` (`-Cloud`) ([details](#optional-cloud-clis)) | Installs missing ones; on Ubuntu, the AWS CLI when `/usr/local/bin/aws` is missing | Also upgrades them; on Ubuntu, reinstalls the latest AWS CLI; on Windows, `gcloud` upgrades [through its own updater](windows.md#installation) |
@@ -222,9 +226,9 @@ Symlinks (macOS, Linux) and stubs (Windows) point at absolute paths in this repo
 | All | Go tools | Delete them from `$(go env GOPATH)/bin` |
 | All | Python installed by uv | `uv python uninstall --all` |
 | Linux | Nerd Fonts | `rm -rf ~/.local/share/fonts/NerdFonts && fc-cache -f` |
-| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,yq,actionlint,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
+| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,yq,lazygit,actionlint,copilot,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
 | Ubuntu | Go bootstrap | `sudo rm -rf /usr/local/go` |
-| Ubuntu | gh apt repository | `sudo rm /etc/apt/keyrings/githubcli-archive-keyring.gpg /etc/apt/sources.list.d/github-cli.list` |
+| Ubuntu | gh and Claude Code apt repositories | `sudo rm /etc/apt/sources.list.d/{github-cli,claude-code}.list /etc/apt/keyrings/{githubcli-archive-keyring.gpg,claude-code.asc}` |
 | Ubuntu | Cloud CLI apt repositories (`--cloud`) | `sudo rm /etc/apt/sources.list.d/{azure-cli,google-cloud-sdk,hashicorp}.list /etc/apt/keyrings/{microsoft,cloud.google,hashicorp}.asc` |
 | Ubuntu | AWS CLI (`--cloud`) | `sudo rm -rf /usr/local/aws-cli /usr/local/bin/aws /usr/local/bin/aws_completer` |
 | macOS | HashiCorp tap (`--cloud`) | `brew untap hashicorp/tap`, after `brew uninstall terraform` |

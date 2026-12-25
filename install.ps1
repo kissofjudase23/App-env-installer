@@ -5,7 +5,11 @@
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
     [switch] $Upgrade,
-    # Also install the cloud CLIs (packages\winget-cloud-packages.json)
+    # Also install these optional groups of packages\catalog.txt, e.g. cloud
+    [Parameter(ParameterSetName = 'All')]
+    [ValidatePattern('^\w')]
+    [string[]] $With,
+    # Same as -With cloud
     [Parameter(ParameterSetName = 'All')]
     [switch] $Cloud,
     # Leave these groups of packages\catalog.txt out, e.g. ai,fonts
@@ -45,8 +49,10 @@ $GoToolBuild = $null
 function Show-Usage {
     @'
 Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1
-           [-Upgrade] [-Cloud] [-Skip groups | -Only groups]
+           [-Upgrade] [-With groups] [-Skip groups] [-Cloud]
            [-List | -DryRun] [-Log file] [-Yes]
+       powershell -ExecutionPolicy Bypass -File .\install.ps1
+           [-Upgrade] -Only groups [...]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
 Without options, it asks which groups of packages to install and remembers the
@@ -56,8 +62,9 @@ Options:
   -Upgrade      Also upgrade what is already installed (winget packages, Go
                 tools, Nerd Fonts); without it, only what is missing gets
                 installed. Details: docs\configuration.md#updating
-  -Cloud        Also install the cloud CLIs aws, az, gcloud and terraform;
-                pass it together with -Upgrade to upgrade them too
+  -With groups  Also install these optional groups, e.g. -With cloud; pass it
+                together with -Upgrade to upgrade them too
+  -Cloud        Same as -With cloud: the CLIs aws, az, gcloud and terraform
   -Skip groups  Leave these groups out, e.g. -Skip ai,fonts
   -Only groups  Install only these groups, e.g. -Only go or -Only git,search
   -List         Show the packages of each group and what they are for, then
@@ -180,27 +187,31 @@ function Get-GroupChoice {
 function Select-Group {
     param(
         [Parameter(Mandatory)] [hashtable[]] $Groups,
-        [switch] $Cloud,
+        [string[]] $With,
         [string[]] $Skip,
         [string[]] $Only,
         [string[]] $Choice
     )
     # powershell -File passes a,b as one string
+    $added = @($With -split '[\s,]+' | Where-Object { $_ })
     $skipped = @($Skip -split '[\s,]+' | Where-Object { $_ })
     $chosen = @($Only -split '[\s,]+' | Where-Object { $_ })
-    foreach ($id in $skipped + $chosen) {
+    foreach ($id in $added + $skipped + $chosen) {
         if ($Groups.Id -notcontains $id) { throw "Unknown group: $id (there are: $($Groups.Id -join ' '))" }
     }
     if ($skipped -contains 'core') { throw 'The core group cannot be skipped: the installers need it' }
-    if ($Cloud) { $Choice += '+cloud' }
     foreach ($group in $Groups) {
         $id = $group.Id
         $inRun = if ($chosen) {
             $chosen -contains $id
+        } elseif ($skipped -contains $id) {
+            $false
+        } elseif ($added -contains $id -or $id -eq 'core') {
+            $true
         } elseif ($group.Optional) {
-            $Choice -contains "+$id" -and $skipped -notcontains $id
+            $Choice -contains "+$id"
         } else {
-            $id -eq 'core' -or ($Choice -notcontains "-$id" -and $skipped -notcontains $id)
+            $Choice -notcontains "-$id"
         }
         if ($inRun) { $id }
     }
@@ -226,7 +237,9 @@ function Get-WingetVersion {
         foreach ($source in $export.Sources) {
             foreach ($package in $source.Packages) {
                 $version = $package.PSObject.Properties['Version']
-                $versions["winget:$($package.PackageIdentifier)"] = if ($version) { $version.Value } else { '' }
+                # winget says Unknown when the installer recorded no version, as gcloud's
+                $known = $version -and $version.Value -ne 'Unknown'
+                $versions["winget:$($package.PackageIdentifier)"] = if ($known) { $version.Value } else { '' }
             }
         }
     }
@@ -767,7 +780,7 @@ function Get-InstallStep {
 
 function Main {
     param(
-        [switch] $Upgrade, [switch] $Cloud, [string[]] $Skip, [string[]] $Only,
+        [switch] $Upgrade, [string[]] $With, [switch] $Cloud, [string[]] $Skip, [string[]] $Only,
         [switch] $List, [switch] $DryRun, [switch] $Menu, [switch] $Help
     )
     if ($Help) {
@@ -778,7 +791,8 @@ function Main {
     # Without those that have nothing for Windows
     $groups = @(Get-Group | Where-Object { $catalog.Group -contains $_.Id })
     $choice = @(Get-GroupChoice)
-    $run = @(Select-Group $groups -Cloud:$Cloud -Skip $Skip -Only $Only -Choice $choice)
+    if ($Cloud) { $With += 'cloud' }
+    $run = @(Select-Group $groups -With $With -Skip $Skip -Only $Only -Choice $choice)
     if (-not $List) { Assert-Windows }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $mode = 'install'
@@ -844,8 +858,8 @@ function Main {
 if ($MyInvocation.InvocationName -ne '.') {
     $menu = $PSBoundParameters.Count -eq 0 -and -not $Yes -and (Test-Interactive)
     $action = {
-        Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -DryRun:$DryRun `
-            -Menu:$menu -Help:$Help
+        Main -Upgrade:$Upgrade -With $With -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List `
+            -DryRun:$DryRun -Menu:$menu -Help:$Help
     }
     if ($Log) { Invoke-Logged $Log -Action $action } else { & $action }
 }

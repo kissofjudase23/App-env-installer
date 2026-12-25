@@ -51,8 +51,12 @@ def winget_ids(path: str) -> list[str]:
 
 def install_sh_ids() -> list[str]:
     # The GitHub binaries, plus what install.sh installs with a function of its own
-    binaries = re.findall(r'install_github_binary \S+ ".+\$" (\w+)', read("install.sh"))
-    return [f"direct:{name}" for name in [*binaries, "nvim", "go", "uv"]]
+    binaries = re.findall(
+        r'install_github_binary \S+ ".+\$" (\w+)|^    install_release_tool (\w+)',
+        read("install.sh"),
+        re.M,
+    )
+    return [f"direct:{a or b}" for a, b in binaries] + ["direct:nvim", "direct:go", "direct:uv"]
 
 
 def config_ids() -> list[str]:
@@ -65,9 +69,11 @@ def config_ids() -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("cloud", [False, True], ids=["default", "cloud"])
-def test_catalog_describes_exactly_what_gets_installed(cloud):
-    if cloud:
+@pytest.mark.parametrize("part", ["default", "cloud", "optional"])
+def test_catalog_describes_exactly_what_gets_installed(part):
+    if part == "optional":
+        installed = brewfile_ids("packages/Brewfile.optional")
+    elif part == "cloud":
         installed = [
             *brewfile_ids("packages/Brewfile.cloud"),
             *apt_ids("packages/apt-cloud-packages.txt"),
@@ -82,10 +88,12 @@ def test_catalog_describes_exactly_what_gets_installed(cloud):
             *install_sh_ids(),
             *config_ids(),
         ]
+    # cloud is optional too, but has package lists of its own
+    parts = {id: "optional" for id, _, optional in groups() if optional} | {"cloud": "cloud"}
     described = [
         source
         for group, _, _, sources in catalog()
-        if (group == "cloud") is cloud
+        if parts.get(group, "default") == part
         for source in sources
         # install.ps1 has no other list of these
         if not source.startswith("pwsh:")
@@ -97,8 +105,8 @@ def test_catalog_describes_exactly_what_gets_installed(cloud):
 def test_catalog_groups():
     ids = [id for id, _, _ in groups()]
     assert len(set(ids)) == len(ids)
-    # --cloud adds the one optional group
-    assert [id for id, _, optional in groups() if optional] == ["cloud"]
+    # only installed on request
+    assert [id for id, _, optional in groups() if optional] == ["cloud", "apps", "pwsh"]
     assert {group for group, *_ in catalog()} == set(ids)
 
 

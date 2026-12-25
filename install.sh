@@ -11,19 +11,20 @@ function on_error() {
 trap 'on_error $? ${LINENO}' ERR
 
 UPGRADE=0
-CLOUD=0
-# Space-separated groups: run only these (--only), or all but these (--skip)
+# Space-separated groups: run only these (--only), or the default ones without --skip and with --with
 ONLY=""
 SKIP=""
+WITH=""
 # Only show the packages (--list), or also the steps and what install.py would do (--dry-run)
 LIST=0
 DRY_RUN=0
 # Also write the output to this file (--log)
 LOG_FILE=""
-# How the groups differ from the default ones, e.g. " -ai +cloud": as saved by the menu, and --cloud
+# How the groups differ from the default ones, as saved by the menu, e.g. " -ai +cloud"
 CHOICE=""
 CHOICE_FILE="${HOME}/.config/app-env-installer/groups"
-# The groups of packages/catalog.txt (read_catalog); GROUP_WHEN is "optional" or empty
+# The groups of packages/catalog.txt with something for this OS (read_catalog); GROUP_WHEN is
+# "optional" or empty
 GROUP_IDS=()
 GROUP_TITLES=()
 GROUP_WHEN=()
@@ -160,8 +161,9 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS]
+Usage: bash install.sh [--upgrade] [--with GROUPS] [--skip GROUPS] [--cloud]
                        [--list | --dry-run] [--log FILE] [-y]
+       bash install.sh [--upgrade] --only GROUPS [...]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
 On a terminal and without options, it asks which groups of packages to install
@@ -171,8 +173,9 @@ Options:
   --upgrade      Also upgrade what is already installed (packages, release
                  tools, Go tools, Nerd Fonts); without it, only what is
                  missing gets installed. Details: docs/configuration.md#updating
-  --cloud        Also install the cloud CLIs aws, az, gcloud and terraform;
-                 pass it together with --upgrade to upgrade them too
+  --with GROUPS  Also install these optional groups, e.g. --with cloud; pass it
+                 together with --upgrade to upgrade them too
+  --cloud        Same as --with cloud: the CLIs aws, az, gcloud and terraform
   --skip GROUPS  Leave these groups out, e.g. --skip ai,fonts
   --only GROUPS  Install only these groups, e.g. --only go or --only git,search
   --list         Show the packages of each group and what they are for, then
@@ -198,7 +201,7 @@ function parse_args() {
     while (($# > 0)); do
         case "$1" in
             --upgrade) UPGRADE=1 ;;
-            --cloud) CLOUD=1 ;;
+            --cloud) WITH+=" cloud" ;;
             --list) LIST=1 ;;
             --dry-run) DRY_RUN=1 ;;
             --log)
@@ -210,11 +213,15 @@ function parse_args() {
                 ;;
             # menu_wanted wants no arguments at all
             -y | --yes) ;;
-            --only | --skip)
+            --only | --skip | --with)
                 if [[ "${2:-}" != [[:alnum:]]* ]]; then
                     usage_error "$1 takes a comma-separated list of groups"
                 fi
-                if [[ "$1" == --only ]]; then ONLY+=" ${2//,/ }"; else SKIP+=" ${2//,/ }"; fi
+                case "$1" in
+                    --only) ONLY+=" ${2//,/ }" ;;
+                    --skip) SKIP+=" ${2//,/ }" ;;
+                    --with) WITH+=" ${2//,/ }" ;;
+                esac
                 shift
                 ;;
             -h | --help)
@@ -225,8 +232,8 @@ function parse_args() {
         esac
         shift
     done
-    if [[ -n "${ONLY}" ]] && ((CLOUD == 1)); then
-        usage_error "--only and --cloud cannot be combined; add cloud to the list instead"
+    if [[ -n "${ONLY}" && -n "${WITH}" ]]; then
+        usage_error "--only cannot be combined with --with or --cloud; add the group to its list instead"
     fi
     if [[ -n "${ONLY}" && -n "${SKIP}" ]]; then
         usage_error "--only and --skip cannot be combined"
@@ -297,7 +304,7 @@ function load_env() {
 
 # Read packages/catalog.txt into the GROUP_ and ITEM_ arrays
 function read_catalog() {
-    local name desc sources source here
+    local name desc sources source here id="" title when
     while IFS='|' read -r name desc sources; do
         # read trims the padding around a column
         read -r name <<< "${name}"
@@ -307,9 +314,7 @@ function read_catalog() {
             "["*)
                 # [group] Title | optional
                 name="${name#[}"
-                GROUP_IDS+=("${name%%]*}")
-                GROUP_TITLES+=("${name#*] }")
-                GROUP_WHEN+=("${desc}")
+                id="${name%%]*}" title="${name#*] }" when="${desc}"
                 continue
                 ;;
         esac
@@ -323,6 +328,13 @@ function read_catalog() {
             esac
         done
         if [[ -n "${here}" ]]; then
+            if [[ -n "${id}" ]]; then
+                # The group's first item for this OS
+                GROUP_IDS+=("${id}")
+                GROUP_TITLES+=("${title}")
+                GROUP_WHEN+=("${when}")
+                id=""
+            fi
             ITEM_GROUPS+=("$((${#GROUP_IDS[@]} - 1))")
             ITEM_NAMES+=("${name}")
             ITEM_DESCS+=("${desc}")
@@ -416,7 +428,7 @@ function read_choice() {
 # Set RUN_GROUPS from the options and CHOICE
 function select_groups() {
     local i id given
-    read -r -a given <<< "${ONLY}${SKIP}"
+    read -r -a given <<< "${ONLY}${SKIP}${WITH}"
     for ((i = 0; i < ${#given[@]}; i++)); do
         if [[ " ${GROUP_IDS[*]} " != *" ${given[i]} "* ]]; then
             usage_error "Unknown group: ${given[i]} (there are: ${GROUP_IDS[*]})"
@@ -426,15 +438,16 @@ function select_groups() {
         usage_error "The core group cannot be skipped: the installers need it"
     fi
 
-    if ((CLOUD == 1)); then
-        CHOICE+=" +cloud"
-    fi
     RUN_GROUPS=" "
     for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
         id="${GROUP_IDS[i]}"
         if [[ -n "${ONLY}" ]]; then
             [[ "${ONLY} " == *" ${id} "* ]] || continue
-        elif [[ "${SKIP} " == *" ${id} "* || "${CHOICE} " == *" -${id} "* ]]; then
+        elif [[ "${SKIP} " == *" ${id} "* ]]; then
+            continue
+        elif [[ "${WITH} " == *" ${id} "* ]]; then
+            :
+        elif [[ "${CHOICE} " == *" -${id} "* ]]; then
             continue
         elif [[ "${GROUP_WHEN[i]}" == optional && "${CHOICE} " != *" +${id} "* ]]; then
             continue
@@ -504,37 +517,31 @@ function menu_wanted() {
     [[ "$1" == 0 && -t 0 && -t 1 && -z "${CI:-}" ]]
 }
 
-# Print the groups with the IDs $@: whether each is in the run, and its packages. They are numbered
-# from 0, which is core and stays blank, because it cannot be switched off
+# Print whether each group is in the run, and its packages. The groups are numbered from 0, which is
+# core and stays blank, because it cannot be switched off
 function print_menu() {
-    local i id n=0 mark missing names
-    for id in "$@"; do
+    local i n mark missing names
+    for ((n = 0; n < ${#GROUP_IDS[@]}; n++)); do
         mark=" "
-        if in_run "${id}"; then mark="x"; fi
+        if in_run "${GROUP_IDS[n]}"; then mark="x"; fi
         names=()
         for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
-            if [[ "${GROUP_IDS[ITEM_GROUPS[i]]}" == "${id}" ]]; then
+            if ((ITEM_GROUPS[i] == n)); then
                 missing="+"
                 if [[ -n "${ITEM_VERSIONS[i]}" ]]; then missing=""; fi
                 names+=("${missing}${ITEM_NAMES[i]}")
             fi
         done
-        print_list "$(printf '     %2s [%s] %-6s  ' "${n#0}" "${mark}" "${id}")" "${names[@]}"
-        n=$((n + 1))
+        print_list "$(printf '     %2s [%s] %-6s  ' "${n#0}" "${mark}" "${GROUP_IDS[n]}")" "${names[@]}"
     done
 }
 
 # Let the user change RUN_GROUPS, and save it for later runs
 function choose_groups() {
-    local i id menu newlines lines=0 note="" reply words ids=()
-    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
-        # Without the groups that have nothing for this OS
-        if [[ " ${ITEM_GROUPS[*]} " == *" ${i} "* ]]; then ids+=("${GROUP_IDS[i]}"); fi
-    done
-
+    local i id menu newlines lines=0 note="" reply words
     while true; do
         menu=$'\n'"    Groups to install (+ is not installed yet, core is always included):"$'\n\n'
-        menu+="$(print_menu "${ids[@]}")"$'\n\n'"${note}"
+        menu+="$(print_menu)"$'\n\n'"${note}"
         menu+="    Type numbers to switch groups, l to list the packages or q to quit."
         if ((COLOR == 1 && lines > 0)); then
             # Go up and clear, to draw over the last menu
@@ -570,11 +577,11 @@ function choose_groups() {
                     lines=0
                     continue
                     ;;
-                [0-9] | [0-9][0-9]) id="${ids[10#${id}]:-${id}}" ;;
+                [0-9] | [0-9][0-9]) id="${GROUP_IDS[10#${id}]:-${id}}" ;;
             esac
             if [[ "${id}" == core ]]; then
                 note+="    The installers need core."$'\n'
-            elif [[ " ${ids[*]} " != *" ${id} "* ]]; then
+            elif [[ " ${GROUP_IDS[*]} " != *" ${id} "* ]]; then
                 note+="    There is no group ${id}."$'\n'
             elif in_run "${id}"; then
                 RUN_GROUPS="${RUN_GROUPS/ ${id} / }"
@@ -723,13 +730,23 @@ function install_github_binary() {
     sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${file}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
 }
 
+# Install release binary $1 as install_github_binary does, from repo $2, unless this run leaves it out
+# or keeps the installed one
+function install_release_tool() {
+    if wanted "direct:$1" && ! keep_release "$2" "${RELEASE_BIN_DIR}/$1"; then
+        install_github_binary "$2" "$3" "$1" "${4:-}"
+    fi
+}
+
 ####### Ubuntu #######
 
-# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64)
+# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64),
+# node (x64)
 function ubuntu_arch() {
     case "$1:$(uname -m)" in
         go:x86_64) echo "amd64" ;;
-        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64) echo "arm64" ;;
+        node:x86_64) echo "x64" ;;
+        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64 | node:aarch64 | node:arm64) echo "arm64" ;;
         rust:x86_64 | nvim:x86_64) echo "x86_64" ;;
         rust:aarch64 | rust:arm64) echo "aarch64" ;;
         *)
@@ -759,6 +776,12 @@ function add_gh_apt_repo() {
     add_apt_repo github-cli githubcli-archive-keyring.gpg \
         https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         "https://cli.github.com/packages stable main"
+}
+
+function add_claude_apt_repo() {
+    # The latest channel, like the claude-code@latest cask on macOS
+    add_apt_repo claude-code claude-code.asc https://downloads.claude.ai/keys/claude-code.asc \
+        "https://downloads.claude.ai/claude-code/apt/latest latest main"
 }
 
 # Suite to use from the apt repo at URL $1: this Ubuntu's codename, or APT_SUITE_FALLBACK while
@@ -799,6 +822,9 @@ function apt_install() {
 function refresh_apt() {
     if wanted apt:gh; then
         add_gh_apt_repo
+    fi
+    if wanted apt:claude-code; then
+        add_claude_apt_repo
     fi
     if in_run cloud; then
         add_cloud_apt_repos
@@ -904,27 +930,15 @@ function install_release_tools_for_ubuntu() {
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if wanted direct:eza && ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
-        install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
-    fi
-
-    if wanted direct:delta && ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
-        install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
-    fi
-
+    install_release_tool eza eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$"
+    install_release_tool delta dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$"
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if wanted direct:starship && ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
-        install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
-    fi
-
-    # apt's yq is a different tool, and apt has no actionlint
-    if wanted direct:yq && ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
-        install_github_binary mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" yq "yq_linux_${arch}"
-    fi
-
-    if wanted direct:actionlint && ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
-        install_github_binary rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$" actionlint
-    fi
+    install_release_tool starship starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$"
+    # apt's yq is a different tool, 24.04's apt has no lazygit, and neither release has actionlint
+    install_release_tool yq mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" "yq_linux_${arch}"
+    install_release_tool lazygit jesseduffield/lazygit "^lazygit_.*_linux_$(ubuntu_arch nvim)\\.tar\\.gz$"
+    install_release_tool actionlint rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$"
+    install_release_tool copilot github/copilot-cli "^copilot-linux-$(ubuntu_arch node)\\.tar\\.gz$"
 }
 
 function install_neovim_for_ubuntu() {
@@ -999,7 +1013,7 @@ function load_brew_env() {
 # install_brew_basics_for_darwin takes, with others the rest
 function wanted_brews() {
     local line kind name part
-    cat packages/Brewfile packages/Brewfile.cloud | while read -r line; do
+    cat packages/Brewfile packages/Brewfile.cloud packages/Brewfile.optional | while read -r line; do
         kind="${line%% *}"
         name="${line#*\"}"
         name="${name%%\"*}"
@@ -1229,7 +1243,7 @@ function plan_steps() {
             STEPS+=("install_pkgs_for_darwin|${missing} Homebrew packages")
         fi
     else
-        names="$(wanted_names direct fzf eza delta starship yq actionlint)"
+        names="$(wanted_names direct fzf eza delta starship yq lazygit actionlint copilot)"
         if [[ -n "${names}" ]]; then
             STEPS+=("install_release_tools_for_ubuntu|${latest} ${names} (GitHub releases)")
         fi
