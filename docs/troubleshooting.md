@@ -4,7 +4,7 @@
 
 ## Finding the step that failed
 
-`install.sh` and `install.ps1` print the packages and their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [3/9] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
+`install.sh` and `install.ps1` print the packages and their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [4/10] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. A summary at the end shows which steps are `done`, `failed` or `not run`. Fix the cause and run the same command again: it skips what is installed. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
 
 ## GitHub API rate limit (`returned error: 403` / `HTTP Error 403`)
 

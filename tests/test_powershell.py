@@ -756,14 +756,14 @@ STEPS_SCRIPT = """
 $steps = @(
     @{{ Title = 'First step'; Action = {{ Write-Host 'first ran' }} }},
     @{{ Title = '{second}'; Action = {{ {action} }} }}
-)
+){more}
 Invoke-Step $steps 6>&1
 """
 
 
-def test_install_ps1_invoke_step_prints_plan_then_numbered_steps(home):
+def test_install_ps1_invoke_step_prints_plan_then_numbered_steps_then_summary(home):
     script = STEPS_SCRIPT.format(
-        install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'"
+        install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'", more=""
     )
     result = run_pwsh(script, home)
     assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
@@ -778,6 +778,10 @@ def test_install_ps1_invoke_step_prints_plan_then_numbered_steps(home):
         "==> [2/2] Second step",
         "second ran",
         "    [2/2] took 0m0s",
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. done       0m0s  Second step",
     ], result.stderr
 
 
@@ -791,8 +795,22 @@ def test_install_ps1_format_duration(home):
 
 
 def test_install_ps1_invoke_step_names_the_failed_step(home):
-    script = STEPS_SCRIPT.format(install=INSTALL_PS1, second="Broken step", action="throw 'boom'")
+    script = STEPS_SCRIPT.format(
+        install=INSTALL_PS1,
+        second="Broken step",
+        action="throw 'boom'",
+        more=" + @{ Title = 'Third step'; Action = { Write-Host 'third ran' } }",
+    )
     result = run_pwsh(script, home)
     assert result.returncode != 0
-    assert "Error: step [2/2] Broken step failed" in result.stdout
+    assert "third ran" not in result.stdout
+    assert re.sub(r"0m\d+s", "0m0s", result.stdout).splitlines()[-7:] == [
+        "Error: step [2/3] Broken step failed",
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. failed     0m0s  Broken step",
+        "       3. not run          Third step",
+        "    Fix the error below and run the same command again; it skips what is installed.",
+    ]
     assert "boom" in result.stderr

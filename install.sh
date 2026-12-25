@@ -18,8 +18,11 @@ ONLY=""
 LIST=0
 # "function|Title" steps plan_steps picks for main
 STEPS=()
-# "[i/N] Title" of the step run_steps is in, for on_error
+# "[i/N] Title" of the step run_steps is in, for on_error and on_exit
 CURRENT_STEP=""
+# When that step started, and the seconds each step before it took
+STEP_START=0
+STEP_SECONDS=()
 # The background Go tools build (start_go_tools) and its output
 GO_TOOLS_PID=""
 GO_TOOLS_LOG=""
@@ -58,10 +61,29 @@ function duration() {
     echo "$(($1 / 60))m$(($1 % 60))s"
 }
 
-# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading and
-# print how long it took
+# Print how each "function|Title" argument ended. STEP_SECONDS has one entry per step that ran,
+# the last of them the failed one while CURRENT_STEP is set
+function print_summary() {
+    local step state took i=0 ran=${#STEP_SECONDS[@]}
+    echo
+    echo "    Summary:"
+    for step in "$@"; do
+        state="not run" took=""
+        if ((i < ran)); then
+            state="done" took="$(duration "${STEP_SECONDS[i]}")"
+        fi
+        i=$((i + 1))
+        if ((i == ran)) && [[ -n "${CURRENT_STEP}" ]]; then
+            state="failed"
+        fi
+        printf '      %2d. %-7s  %6s  %s\n' "${i}" "${state}" "${took}" "${step#*|}"
+    done
+}
+
+# Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
+# how long it took, then the summary (on_exit prints it when a step fails)
 function run_steps() {
-    local step start i=0 total=$#
+    local step i=0 total=$#
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
@@ -74,11 +96,13 @@ function run_steps() {
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
         echo
         heading "==> ${CURRENT_STEP}"
-        start="${SECONDS}"
+        STEP_START="${SECONDS}"
         "${step%%|*}"
-        echo "    [${i}/${total}] took $(duration $((SECONDS - start)))"
+        STEP_SECONDS+=("$((SECONDS - STEP_START))")
+        echo "    [${i}/${total}] took $(duration "${STEP_SECONDS[i - 1]}")"
     done
     CURRENT_STEP=""
+    print_summary "$@"
 }
 
 function usage() {
@@ -789,11 +813,24 @@ function plan_steps() {
     STEPS+=("wait_go_tools|Wait for the Go tools build")
 }
 
+# main's EXIT trap; CURRENT_STEP is still set when a step failed, called exit or was interrupted
+function on_exit() {
+    stop_go_tools
+    rm -rf "${WORK_DIR}"
+    if [[ -n "${CURRENT_STEP}" ]]; then
+        STEP_SECONDS+=("$((SECONDS - STEP_START))")
+        {
+            print_summary "${STEPS[@]}"
+            echo "    Fix the error above and run the same command again; it skips what is installed."
+        } >&2
+    fi
+}
+
 function main() {
     parse_args "$@"
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
-    trap 'stop_go_tools; rm -rf "${WORK_DIR}"' EXIT
+    trap on_exit EXIT
 
     detect_os
     if ((LIST == 1)); then

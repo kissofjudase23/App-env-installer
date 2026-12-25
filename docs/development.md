@@ -47,7 +47,7 @@ Python deps and tool config live in [pyproject.toml](../pyproject.toml); `uv.loc
 
 ## Measuring performance
 
-**Installers**: every step prints how long it took (`[3/9] took 1m5s`), also in the logs of the install workflows. The Go tools build in the background until the step *Wait for the Go tools build*; as long as that step has to wait, speeding up the steps before it does not shorten the install. On Windows, `winget --logs` opens the folder with winget's logs, whose timestamps show the time per package.
+**Installers**: every step prints how long it took (`[3/10] took 1m5s`), and a summary at the end lists them all, also in the logs of the install workflows. The Go tools build in the background until the step *Wait for the Go tools build*; as long as that step has to wait, speeding up the steps before it does not shorten the install. On Windows, `winget --logs` opens the folder with winget's logs, whose timestamps show the time per package.
 
 **Shell startup** on macOS and Linux, as the total of 10 starts (also for `bash`):
 

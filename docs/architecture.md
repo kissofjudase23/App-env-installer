@@ -35,7 +35,7 @@ Both scripts:
   - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta and starship when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
   - `--upgrade` reinstalls each of those unless `release_is_latest` finds that its `--version` already reports the latest release tag.
   - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`; HTTPS only, AWS publishes no checksum).
-- The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`stop_go_tools`) kills a leftover build.
+- The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`on_exit`, which calls `stop_go_tools`) kills a leftover build.
 - `sudo chsh` to zsh, when `login_shell` (dscl/getent, not the stale `$SHELL`) differs, runs right after the first package step, which installs zsh: on macOS it can be the first command that needs a password, and nobody should have to wait for that. A `sudo -v` up front would not help, because brew resets sudo's cached credentials.
 
 `install.ps1` (Windows PowerShell 5.1 compatible, `Set-StrictMode` + `$ErrorActionPreference = 'Stop'`, native commands through `Invoke-Native`). `Get-InstallStep` builds the step list, whose actions read `$Upgrade` from `Main`:
@@ -82,6 +82,7 @@ Both scripts:
 - Progress output: `install.sh` (`run_steps "func|Title" ...`), `install.ps1` (`Invoke-Step @{ Title; Action }`) and `install.py` (`run_steps` in `cli`) each build one step list, print it as the plan, then run each step under a `[i/N] Title` heading and name the step on failure.
   - A new step goes into that list, never as a bare call. The step functions themselves print no headings, only what they do or skip.
   - After each step they print how long it took (`install.py` not in a dry run).
+  - `install.sh` and `install.ps1` end with a summary of every step and its time, also when one fails (`print_summary`, from `run_steps` or the `EXIT` trap; `Show-StepSummary`).
 - A new GitHub-hosted binary on Ubuntu reuses `github_release_asset` / `install_github_binary` in `install.sh`, which verify the sha256 digest from the GitHub API:
   - Call them directly, not inside `$(...)`.
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.
