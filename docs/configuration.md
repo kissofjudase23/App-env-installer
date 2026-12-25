@@ -82,7 +82,25 @@ The groups and descriptions come from [packages/catalog.txt](../packages/catalog
 
 ## Choosing groups
 
-The list shows each group's name in brackets, e.g. `Search and files [search]`. Pass those names to leave groups out, or to install only some:
+On a terminal, `bash install.sh` (Windows: `install.ps1`) without options first asks which groups of packages to install:
+
+```text
+    Groups to install (+ is not installed yet, core is always included):
+
+        [x] core    git, uv, jq
+      1 [x] shell   dotfiles, zsh, oh-my-zsh, bash-completion, starship, tmux,
+                    direnv
+      2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
+      ...
+     10 [ ] cloud   +aws, +az, +gcloud, +terraform
+
+    Type numbers to switch groups, l to list the packages or q to quit.
+    Press Enter to install:
+```
+
+Later runs, upgrades included, use the same groups: `~/.config/app-env-installer/groups` keeps how they differ from the default ones. Run the installer without options to change them, or delete that file to go back to the default groups. Any option skips the question, e.g. `-y` (`-Yes`), and so does a run in CI or without a terminal.
+
+To choose for one run only, pass the names of the groups:
 
 ```bash
 bash install.sh --skip ai,fonts          # everything but these
@@ -99,8 +117,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
 - Add `--list` (`-List`) to see what a choice covers without installing it.
 - `core` has the tools the installers and `make` targets need. It cannot be skipped, and `--only` adds what is missing of it.
 - `shell` includes the dotfiles, oh-my-zsh and, on macOS and Ubuntu, making zsh the login shell. `go` includes the Go tools.
-- `cloud` is only installed on request, with `--cloud` or `--only cloud` ([details](#optional-cloud-clis)).
-- A choice counts for one run: the next one without `--skip` installs those groups. Skipping a group never uninstalls it.
+- `cloud` is only installed on request: in the menu, with `--cloud` or with `--only cloud` ([details](#optional-cloud-clis)).
+- Leaving a group out never uninstalls it.
 
 ## Optional cloud CLIs
 
@@ -122,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Cloud    # or: 
 | Ubuntu | [packages/apt-cloud-packages.txt](../packages/apt-cloud-packages.txt), from the Microsoft (`az`), Google (`gcloud`) and HashiCorp (`terraform`) apt repos; while a vendor has not published the running Ubuntu release yet, `install.sh` uses its `noble` (24.04) suite. `aws` comes from AWS's official installer, into `/usr/local/aws-cli` (linked as `/usr/local/bin/aws`) |
 | Windows | [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) |
 
-The flag is not remembered: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
+The flag counts for one run: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are, unless you chose `cloud` in the [menu](#choosing-groups), which is remembered. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
 
 ## Updating
 
@@ -180,6 +198,7 @@ Symlinks (macOS, Linux) and stubs (Windows) point at absolute paths in this repo
 
 | OS | What | Remove with |
 | --- | --- | --- |
+| All | The [groups you chose](#choosing-groups) | `rm -r ~/.config/app-env-installer` |
 | macOS, Linux | oh-my-zsh | `rm -rf ~/.oh-my-zsh` |
 | All | Vim / Neovim plugins and Vim's undo history | `rm -rf ~/.vim` (Neovim's copy of vim-plug lives in `stdpath('data')/site/autoload`) |
 | All | Go tools | Delete them from `$(go env GOPATH)/bin` |

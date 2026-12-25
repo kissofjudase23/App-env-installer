@@ -20,7 +20,7 @@ bash install.sh --skip ai,fonts     # leave out groups of packages
 bash install.sh --help
 ```
 
-The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+Without options, it first asks which groups of packages to install ([details](configuration.md#choosing-groups)). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
 1. Add the gh apt repo, install [apt-packages.txt](../packages/apt-packages.txt) and `uv` into `~/.local/bin` (without letting its installer edit your shell rc files), add `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), link `fdfind`/`batcat` as `fd`/`bat`, and install the latest stable Go from [go.dev](https://go.dev/dl/) into `/usr/local/go` if `go` is missing or older than 1.21.

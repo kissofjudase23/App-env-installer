@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts    # leave
 
 With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell which version is installed. When there is an update, Windows asks for administrator rights and the update runs in a new window.
 
-The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+Without options, it first asks which groups of packages to install ([details](configuration.md#choosing-groups)). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.ps1` runs on the built-in Windows PowerShell 5.1 and will:
 1. Run `winget import` for Go and uv from [packages/winget-packages.json](../packages/winget-packages.json).

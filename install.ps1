@@ -1,6 +1,6 @@
 # Bootstrap packages, Python, dotfiles and Go tools on Windows.
 # Runs on Windows PowerShell 5.1 (a fresh machine has no pwsh yet):
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List]
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List] [-Yes]
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
@@ -18,6 +18,8 @@ param(
     [string[]] $Only,
     # Only show the packages and what each is for
     [switch] $List,
+    # Do not ask which groups to install; nor does any other option
+    [switch] $Yes,
     [switch] $Help
 )
 
@@ -27,6 +29,9 @@ $ErrorActionPreference = 'Stop'
 $PackagesFile = Join-Path $PSScriptRoot 'packages\winget-packages.json'
 $CloudPackagesFile = Join-Path $PSScriptRoot 'packages\winget-cloud-packages.json'
 $CatalogFile = Join-Path $PSScriptRoot 'packages\catalog.txt'
+# How the groups differ from the default ones, as chosen in the menu: -ai leaves one out, +cloud adds one.
+# USERPROFILE, like install.py: 5.1's $HOME can be on a network drive
+$ChoiceFile = "$env:USERPROFILE\.config\app-env-installer\groups"
 # Installed before the other packages, so the Go tools build while those install
 $GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')
 # The background Go tools build (Install-GoTool): its process and log file prefix
@@ -34,9 +39,11 @@ $GoToolBuild = $null
 
 function Show-Usage {
     @'
-Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List]
+Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List] [-Yes]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
+Without options, it asks which groups of packages to install and remembers the
+answer for later runs.
 
 Options:
   -Upgrade      Also upgrade what is already installed (winget packages, Go
@@ -48,6 +55,7 @@ Options:
   -Only groups  Install only these groups, e.g. -Only go or -Only git,search
   -List         Show the packages of each group and what they are for, then
                 exit without installing anything
+  -Yes          Do not ask which groups to install (nor does any other option)
   -Help         Show this help and exit
 
 -List shows the names of the groups in brackets.
@@ -80,19 +88,20 @@ function Write-Heading {
     Write-Marked $Text -Color Cyan
 }
 
-# Print $Entries as a list, wrapped to 80 columns
-function Write-List {
-    param([Parameter(Mandatory)] [string[]] $Entries)
+# $Entries as the lines of a list behind $Prefix, wrapped to 80 columns
+function Get-ListLine {
+    param([Parameter(Mandatory)] [string] $Prefix, [Parameter(Mandatory)] [string[]] $Entries)
     $line = ''
     foreach ($entry in $Entries) {
-        if ($line -and $line.Length + $entry.Length -gt 71) {
-            Write-Host "      $line,"
+        if ($line -and $Prefix.Length + $line.Length + $entry.Length -gt 77) {
+            "$Prefix$line,"
+            $Prefix = ' ' * $Prefix.Length
             $line = ''
         }
         if ($line) { $line += ', ' }
         $line += $entry
     }
-    Write-Host "      $line"
+    "$Prefix$line"
 }
 
 # 1m5s, as install.sh and install.py print it
@@ -123,9 +132,21 @@ function Get-Catalog {
     }
 }
 
-# The IDs of the $Groups in this run: those of -Only, or all but -Skip and the optional ones
+# The lines of $ChoiceFile
+function Get-GroupChoice {
+    if (Test-Path $ChoiceFile) { Get-Content $ChoiceFile | Where-Object { $_ -match '^[-+]\w+$' } }
+}
+
+# The IDs of the $Groups in this run: those of -Only, or the default ones changed by the options and
+# by $Choice (Get-GroupChoice)
 function Select-Group {
-    param([Parameter(Mandatory)] [hashtable[]] $Groups, [switch] $Cloud, [string[]] $Skip, [string[]] $Only)
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Groups,
+        [switch] $Cloud,
+        [string[]] $Skip,
+        [string[]] $Only,
+        [string[]] $Choice
+    )
     # powershell -File passes a,b as one string
     $skipped = @($Skip -split '[\s,]+' | Where-Object { $_ })
     $chosen = @($Only -split '[\s,]+' | Where-Object { $_ })
@@ -133,12 +154,15 @@ function Select-Group {
         if ($Groups.Id -notcontains $id) { throw "Unknown group: $id (there are: $($Groups.Id -join ' '))" }
     }
     if ($skipped -contains 'core') { throw 'The core group cannot be skipped: the installers need it' }
+    if ($Cloud) { $Choice += '+cloud' }
     foreach ($group in $Groups) {
         $id = $group.Id
         $inRun = if ($chosen) {
             $chosen -contains $id
+        } elseif ($group.Optional) {
+            $Choice -contains "+$id" -and $skipped -notcontains $id
         } else {
-            $skipped -notcontains $id -and (-not $group.Optional -or ($Cloud -and $id -eq 'cloud'))
+            $id -eq 'core' -or ($Choice -notcontains "-$id" -and $skipped -notcontains $id)
         }
         if ($inRun) { $id }
     }
@@ -246,6 +270,109 @@ function Show-Package {
     }
 }
 
+# Whether the user can answer: on a terminal, but not in CI or with powershell -NonInteractive
+function Test-Interactive {
+    -not ($env:CI -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or
+        ([Environment]::GetCommandLineArgs() -match '^-noni'))
+}
+
+# The lines of the menu: whether each of the $Groups is in $Run, and its packages. They are numbered
+# from 0, which is core and stays blank, because it cannot be switched off
+function Get-MenuLine {
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Groups,
+        [Parameter(Mandatory)] [hashtable[]] $Packages,
+        [Parameter(Mandatory)] [hashtable] $Versions,
+        [Parameter(Mandatory)] [string[]] $Run
+    )
+    for ($i = 0; $i -lt $Groups.Count; $i++) {
+        $id = $Groups[$i].Id
+        $mark = ' '
+        if ($Run -contains $id) { $mark = 'x' }
+        $names = foreach ($package in $Packages) {
+            if ($package.Group -ne $id) { continue }
+            if ($Versions[$package.Source]) { $package.Name } else { "+$($package.Name)" }
+        }
+        Get-ListLine ('     {0,2} [{1}] {2,-6}  ' -f "$i".TrimStart('0'), $mark, $id) -Entries $names
+    }
+}
+
+# Let the user change which groups are in $Run, save them for later runs and return them; returns
+# nothing when the user quits
+function Read-GroupChoice {
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Groups,
+        [Parameter(Mandatory)] [hashtable[]] $Packages,
+        [Parameter(Mandatory)] [hashtable] $Versions,
+        [Parameter(Mandatory)] [string[]] $Run
+    )
+    $esc = [char] 27
+    $codes = $Host.UI.SupportsVirtualTerminal -and -not $env:NO_COLOR -and -not [Console]::IsOutputRedirected
+    $lines = 0
+    $notes = @()
+    while ($true) {
+        $menu = @('', '    Groups to install (+ is not installed yet, core is always included):', '')
+        $menu += Get-MenuLine $Groups $Packages -Versions $Versions -Run $Run
+        $menu += @('') + $notes
+        $menu += '    Type numbers to switch groups, l to list the packages or q to quit.'
+        $text = $menu -join "`n"
+        if ($codes) {
+            $text = $text -replace '\[x\]', "$esc[32m[x]$esc[0m" -replace ' \+(?=\w)', " $esc[32m+$esc[0m"
+            # Go up and clear, to draw over the last menu
+            if ($lines -gt 0) { $text = "$esc[$($lines)A$esc[J$text" }
+        }
+        Write-Host $text
+        # The menu and the line of the prompt
+        $lines = $menu.Count + 1
+
+        $words = @((Read-Host '    Press Enter to install') -split '[\s,]+' | Where-Object { $_ })
+        if ($words.Count -eq 0) { break }
+        $notes = @()
+        foreach ($word in $words) {
+            if ($word -eq 'q') {
+                Write-Host '    Nothing was installed.'
+                return
+            }
+            if ($word -eq 'l') {
+                Write-Host ''
+                Show-Package $Packages $Versions -Groups $Groups
+                # The next menu goes below the list
+                $lines = 0
+                continue
+            }
+            if ($word -match '^\d\d?$' -and [int] $word -lt $Groups.Count) { $word = $Groups[[int] $word].Id }
+            if ($word -eq 'core') {
+                $notes += '    The installers need core.'
+            } elseif ($Groups.Id -notcontains $word) {
+                $notes += "    There is no group $word."
+            } elseif ($Run -contains $word) {
+                $Run = @($Run | Where-Object { $_ -ne $word })
+            } else {
+                $Run += $word
+            }
+        }
+    }
+    Save-GroupChoice $Groups $Run
+    $Run
+}
+
+# Keep how $Run differs from the default groups for later runs
+function Save-GroupChoice {
+    param([Parameter(Mandatory)] [hashtable[]] $Groups, [Parameter(Mandatory)] [string[]] $Run)
+    $choice = @(foreach ($group in $Groups) {
+            $inRun = $Run -contains $group.Id
+            if ($group.Optional -and $inRun) { "+$($group.Id)" }
+            if (-not $group.Optional -and -not $inRun) { "-$($group.Id)" }
+        })
+    if ($choice) {
+        $null = New-Item (Split-Path $ChoiceFile) -ItemType Directory -Force
+        Set-Content $ChoiceFile $choice
+        Write-Host "    Saved in $($ChoiceFile.Replace($env:USERPROFILE, '~')); later runs use the same groups."
+    } elseif (Test-Path $ChoiceFile) {
+        Remove-Item $ChoiceFile
+    }
+}
+
 # Print what this run installed and upgraded: the versions $Before it against those $After it
 function Show-Change {
     param(
@@ -270,11 +397,11 @@ function Show-Change {
     }
     if ($installed.Count -gt 0) {
         Write-Host "    Installed ($($installed.Count)):"
-        Write-List $installed
+        Get-ListLine '      ' $installed | ForEach-Object { Write-Host $_ }
     }
     if ($upgraded.Count -gt 0) {
         Write-Host "    Upgraded ($($upgraded.Count)):"
-        Write-List $upgraded
+        Get-ListLine '      ' $upgraded | ForEach-Object { Write-Host $_ }
     }
 }
 
@@ -579,13 +706,19 @@ function Get-InstallStep {
 }
 
 function Main {
-    param([switch] $Upgrade, [switch] $Cloud, [string[]] $Skip, [string[]] $Only, [switch] $List, [switch] $Help)
+    param(
+        [switch] $Upgrade, [switch] $Cloud, [string[]] $Skip, [string[]] $Only,
+        [switch] $List, [switch] $Menu, [switch] $Help
+    )
     if ($Help) {
         Show-Usage
         return
     }
-    $groups = @(Get-Group)
-    $run = @(Select-Group $groups -Cloud:$Cloud -Skip $Skip -Only $Only)
+    $catalog = @(Get-Catalog)
+    # Without those that have nothing for Windows
+    $groups = @(Get-Group | Where-Object { $catalog.Group -contains $_.Id })
+    $choice = @(Get-GroupChoice)
+    $run = @(Select-Group $groups -Cloud:$Cloud -Skip $Skip -Only $Only -Choice $choice)
     if (-not $List) { Assert-Windows }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $mode = 'install'
@@ -595,8 +728,14 @@ function Main {
     if ($List) { $title = 'what gets installed on Windows' }
     Write-Heading "==> App-env-installer: $title"
 
-    $catalog = @(Get-Catalog)
     $before = Get-InstalledVersion $catalog
+    if ($Menu) {
+        $run = @(Read-GroupChoice $groups $catalog -Versions $before -Run $run)
+        if (-not $run) { return }
+    } elseif ($choice -and -not $Only) {
+        Write-Host "    Using the groups saved in $($ChoiceFile.Replace($env:USERPROFILE, '~'))."
+        Write-Host '    To change them, run install.ps1 without options.'
+    }
     # The other groups need the core one, so -Only adds what is missing of it
     $packages = @($catalog | Where-Object {
             $run -contains $_.Group -or ($_.Group -eq 'core' -and -not $before[$_.Source])
@@ -635,5 +774,6 @@ function Main {
 
 # Dot-sourcing only defines the functions (tests/test_powershell.py)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -Help:$Help
+    $menu = $PSBoundParameters.Count -eq 0 -and -not $Yes -and (Test-Interactive)
+    Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -Menu:$menu -Help:$Help
 }

@@ -403,6 +403,111 @@ def test_install_ps1_only_adds_what_is_missing_of_the_core_group(home):
     )
 
 
+CHOICE_FILE = ".config/app-env-installer/groups"
+
+
+def write_choice(home: Path, text: str) -> None:
+    (home / CHOICE_FILE).parent.mkdir(parents=True)
+    (home / CHOICE_FILE).write_text(text)
+
+
+@pytest.mark.parametrize(
+    ("flags", "groups"),
+    [
+        ("", "core search data git editor go ai system fonts cloud"),
+        ("-Skip ai,cloud", "core search data git editor go system fonts"),
+        # the groups that are named, whatever was saved
+        ("-Only shell,git", "shell git"),
+    ],
+    ids=["default", "skip", "only"],
+)
+def test_install_ps1_starts_from_the_saved_groups(home, flags, groups):
+    # as edited by hand: groups that cannot be left out or that do not exist, no last newline
+    write_choice(home, "-core\n-gone\n+cloud\n-shell")
+    script = SELECT.format(install=INSTALL_PS1, missing="") + f"Main -List {flags} 6>&1"
+    result = run_pwsh(script, home)
+    heading, *lines = result.stdout.splitlines()
+    if "-Only" not in flags:
+        saved, change, *lines = lines
+        assert saved.replace("\\", "/") == f"    Using the groups saved in ~/{CHOICE_FILE}."
+        assert change == "    To change them, run install.ps1 without options."
+    shown = read_list("\n".join([heading, *lines]))[0]
+    assert " ".join(shown) == groups, result.stderr
+
+
+MENU_SCRIPT = (
+    SELECT
+    + """
+$answers = [Collections.Queue] @({answers})
+function Read-Host($Prompt) {{ Write-Host "${{Prompt}}:"; $answers.Dequeue() }}
+function Assert-Windows {{ }}
+function Invoke-Step($Steps) {{ Write-Host 'steps' }}
+Main -Menu 6>&1
+"""
+)
+MENU = """\
+        [x] core    git, uv, jq, make, PowerShell 7
+      1 [x] shell   dotfiles, starship, Windows Terminal, PSFzf
+      2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat
+      3 [x] data    +yq
+      4 [x] git     gh, delta
+      5 [x] editor  neovim, shellcheck, shfmt, actionlint, PSScriptAnalyzer
+      6 [x] go      go, gopls, goimports, dlv
+      7 [x] ai      Claude Code, Copilot CLI
+      8 [x] system  openssl
+      9 [x] fonts   Meslo, Mononoki
+     10 [ ] cloud   +aws, az, gcloud, terraform
+"""
+
+
+def run_menu(home: Path, *answers: str) -> list[str]:
+    """The output from each menu to the next one."""
+    script = MENU_SCRIPT.format(
+        install=INSTALL_PS1, missing="'yq', 'aws'", answers=ps_list(list(answers))
+    )
+    result = run_pwsh(script, home)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split("    Groups to install ")[1:]
+
+
+def test_install_ps1_menu_switches_groups_and_saves_them(home):
+    first, second, third = run_menu(home, "1, 10", "0 foo,,99 999 FONTS", "")
+    assert MENU in first
+    changed = MENU.replace("1 [x] shell", "1 [ ] shell").replace("[ ] cloud", "[x] cloud")
+    assert changed in second
+    menu, rest = third.split(changed.replace("[x] fonts", "[ ] fonts"))
+    assert rest.splitlines()[1:5] == [
+        "    The installers need core.",
+        "    There is no group foo.",
+        "    There is no group 99.",
+        "    There is no group 999.",
+    ]
+    assert "Not in this run: shell fonts\nsteps\n" in rest
+    assert (home / CHOICE_FILE).read_text().split() == ["-shell", "-fonts", "+cloud"]
+
+
+def test_install_ps1_menu_lists_every_package_and_forgets_the_choice(home):
+    write_choice(home, "-ai\n")
+    listed, last = run_menu(home, "l ai", "")
+    # those of the group that is switched off too
+    assert "      Cloud CLIs [cloud]\n      + aws " in listed
+    # the default groups are back
+    assert MENU in last
+    assert not (home / CHOICE_FILE).exists()
+
+
+def test_install_ps1_menu_quits_without_saving(home):
+    output = run_menu(home, "cloud", "q")
+    assert output[-1].splitlines()[-1] == "    Nothing was installed."
+    assert not (home / CHOICE_FILE).exists()
+
+
+def test_install_ps1_shows_no_menu_without_a_terminal(home):
+    # run_pwsh captures the output
+    result = run_pwsh(f". '{INSTALL_PS1}'; Test-Interactive", home)
+    assert result.stdout.strip() == "False", result.stderr
+
+
 @pytest.mark.parametrize(
     ("flags", "error"),
     [
@@ -491,12 +596,15 @@ def test_install_ps1_shows_what_changed(home, before, expected):
     assert result.stdout.splitlines() == ["", *expected], result.stderr
 
 
-def test_install_ps1_write_list_wraps_at_80_columns(home):
+def test_install_ps1_list_lines_wrap_at_80_columns(home):
     items = [f"package-{i} 1.2.{i}" for i in range(20)]
-    result = run_pwsh(f". '{INSTALL_PS1}'; Write-List @({ps_list(items)}) 6>&1", home)
-    lines = result.stdout.splitlines()
-    assert len(lines) > 1 and all(len(line) <= 80 for line in lines), result.stderr
-    assert " ".join(line.strip() for line in lines) == ", ".join(items)
+    script = f". '{INSTALL_PS1}'; Get-ListLine '  1 [x] ' @({ps_list(items)})"
+    first, *rest = run_pwsh(script, home).stdout.splitlines()
+    assert rest and all(len(line) <= 80 for line in [first, *rest])
+    assert first.startswith("  1 [x] package-0 1.2.0, ")
+    # the other lines are indented like the first item
+    assert all(re.match(r" {8}\S", line) for line in rest)
+    assert " ".join([first[8:], *map(str.strip, rest)]) == ", ".join(items)
 
 
 MAIN_SCRIPT = """

@@ -3,10 +3,12 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,15 @@ def home(tmp_path: Path) -> Path:
     return path
 
 
+def shell_env(home: Path, env: dict[str, str] | None = None) -> dict[str, str]:
+    return {
+        "HOME": str(home),
+        "PATH": os.environ["PATH"],
+        "TERM": "xterm-256color",
+        **(env or {}),
+    }
+
+
 def run_shell(
     shell: str,
     script: str,
@@ -42,17 +53,18 @@ def run_shell(
     *args: str,
     env: dict[str, str] | None = None,
     interactive: bool = False,
+    stdin: str = "",
 ) -> subprocess.CompletedProcess:
     if shutil.which(shell) is None:
         pytest.skip(f"{shell} is not installed")
-    env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color", **(env or {})}
+    env = shell_env(home, env)
     *cmd, flag = SHELLS[shell]
     return subprocess.run(
         [*cmd, *(["-i"] if interactive else []), flag, script, shell, *args],
         env=env,
         # like main, which changes to the repo before it reads packages/
         cwd=ROOT,
-        stdin=subprocess.DEVNULL,
+        **({"input": stdin} if stdin else {"stdin": subprocess.DEVNULL}),
         capture_output=True,
         text=True,
         timeout=60,
@@ -61,10 +73,41 @@ def run_shell(
 
 
 def run_install_sh(
-    script: str, home: Path, *args: str, env: dict[str, str] | None = None
+    script: str, home: Path, *args: str, env: dict[str, str] | None = None, stdin: str = ""
 ) -> subprocess.CompletedProcess:
     """Run script in bash with install.sh as $1 and args after it; it starts with `source "$1"`."""
-    return run_shell("bash", script, home, str(INSTALL_SH), *args, env=env)
+    return run_shell("bash", script, home, str(INSTALL_SH), *args, env=env, stdin=stdin)
+
+
+def run_install_sh_on_a_terminal(
+    script: str, home: Path, *args: str, keys: str, env: dict[str, str] | None = None
+) -> str:
+    """Like run_install_sh, but in a terminal in which keys are typed; returns what it shows."""
+    import pty  # Unix only
+
+    keyboard, terminal = pty.openpty()
+    try:
+        os.write(keyboard, keys.encode())
+        process = subprocess.Popen(
+            [*SHELLS["bash"], script, "bash", str(INSTALL_SH), *args],
+            env=shell_env(home, env),
+            cwd=ROOT,
+            stdin=terminal,
+            stdout=terminal,
+            stderr=terminal,
+        )
+        output = b""
+        deadline = time.monotonic() + 60
+        while select.select([keyboard], [], [], 0.05)[0] or process.poll() is None:
+            if time.monotonic() > deadline:
+                process.kill()
+                pytest.fail(f"still running after: {output.decode()}")
+            if select.select([keyboard], [], [], 0)[0]:
+                output += os.read(keyboard, 4096)
+        return output.decode().replace("\r\n", "\n")
+    finally:
+        os.close(keyboard)
+        os.close(terminal)
 
 
 @pytest.mark.parametrize(
@@ -398,6 +441,7 @@ installed_sources() { printf '%s 1.0\\n' ${ITEM_SOURCES[*]} brew:terraform; }
 select_packages() {
     parse_args "$@"
     read_catalog
+    read_choice
     select_groups
     read_versions
     select_sources
@@ -459,6 +503,113 @@ def test_select_groups(home, args, groups):
     script = f'source "$1"\n{SELECT}\nshift; select_packages "$@"; echo ${{RUN_GROUPS}}'
     result = run_install_sh(script, home, *args)
     assert result.stdout == f"{groups}\n", result.stderr
+
+
+CHOICE_FILE = ".config/app-env-installer/groups"
+
+
+def write_choice(home: Path, text: str) -> None:
+    (home / CHOICE_FILE).parent.mkdir(parents=True)
+    (home / CHOICE_FILE).write_text(text)
+
+
+@pytest.mark.parametrize(
+    ("args", "groups"),
+    [
+        ([], "core search data git editor go ai system fonts cloud"),
+        (["--skip", "ai,cloud"], "core search data git editor go system fonts"),
+        # the groups that are named, whatever was saved
+        (["--only", "shell,git"], "shell git"),
+    ],
+    ids=["default", "skip", "only"],
+)
+def test_select_groups_starts_from_the_saved_choice(home, args, groups):
+    # as edited by hand: groups that cannot be left out or that do not exist, no last newline
+    write_choice(home, "-core\n-gone\n+cloud\n-shell")
+    script = f'source "$1"\n{SELECT}\nshift; select_packages "$@"; echo ${{RUN_GROUPS}}'
+    result = run_install_sh(script, home, *args)
+    assert result.stdout == f"{groups}\n", result.stderr
+
+
+# yq and the cloud CLIs are missing
+MENU_SCRIPT = f"""
+source "$1"
+{SELECT}
+installed_sources() {{ printf '%s 1.0\\n' ${{ITEM_SOURCES[*]}} | grep -vE 'yq|aws|cli|terraform'; }}
+OS_LABEL=macOS
+select_packages
+choose_groups
+echo "run:${{RUN_GROUPS}}"
+"""
+MENU = """\
+        [x] core    git, uv, jq
+      1 [x] shell   dotfiles, zsh, oh-my-zsh, bash-completion, starship, tmux,
+                    direnv
+      2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
+      3 [x] data    gron, +yq
+      4 [x] git     gh, delta, tig
+      5 [x] editor  neovim, shellcheck, shfmt, actionlint
+      6 [x] go      go, gopls, goimports, dlv
+      7 [x] ai      Claude Desktop, Claude Code, +Copilot CLI
+      8 [x] system  btop
+      9 [x] fonts   Meslo, Mononoki
+     10 [ ] cloud   +aws, +az, +gcloud, +terraform
+"""
+
+
+def test_menu_switches_groups_and_saves_them(home):
+    result = run_install_sh(MENU_SCRIPT, home, stdin="1, 10\nfonts ai ai\n\n")
+    first, second, third = result.stdout.split("    Groups to install ")[1:]
+    assert MENU in first, result.stderr
+    changed = MENU.replace("1 [x] shell", "1 [ ] shell").replace("[ ] cloud", "[x] cloud")
+    assert changed in second
+    assert changed.replace("[x] fonts", "[ ] fonts") in third
+    saved, run = third.splitlines()[-2:]
+    assert saved == f"    Saved in ~/{CHOICE_FILE}; later runs use the same groups."
+    assert set(run.split()[1:]) == {*DEFAULT_GROUPS.split(), "cloud"} - {"shell", "fonts"}
+    assert (home / CHOICE_FILE).read_text() == "-shell\n-fonts\n+cloud\n"
+    assert all(len(line) <= 80 for line in result.stdout.splitlines())
+
+
+def test_menu_forgets_the_choice_when_the_default_groups_are_back(home):
+    write_choice(home, "-ai\n+cloud\n")
+    result = run_install_sh(MENU_SCRIPT, home, stdin="ai cloud\n\n")
+    assert result.stdout.splitlines()[-1] == f"run: {DEFAULT_GROUPS.replace('ai ', '')} ai ", (
+        result.stderr
+    )
+    assert not (home / CHOICE_FILE).exists()
+
+
+def test_menu_names_what_it_does_not_know(home):
+    result = run_install_sh(MENU_SCRIPT, home, stdin="0 foo,,99 99999999999999999999 *\n,\n")
+    menu = result.stdout.split("    Groups to install ")[2]
+    # and changes nothing
+    assert MENU in menu, result.stderr
+    assert menu.split(MENU)[1].splitlines()[1:6] == [
+        "    The installers need core.",
+        "    There is no group foo.",
+        "    There is no group 99.",
+        "    There is no group 99999999999999999999.",
+        "    There is no group *.",
+    ]
+
+
+def test_menu_lists_every_package(home):
+    result = run_install_sh(MENU_SCRIPT, home, stdin="l\n\n")
+    packages = result.stdout.split("    Groups to install ")[1].split("quit.\n\n")[1]
+    groups, items, left_out = read_list(packages.rstrip())
+    # those of the groups that are switched off too
+    assert groups == [*DEFAULT_GROUPS.split(), "cloud"], result.stderr
+    assert not items["terraform"]
+    assert left_out == "cloud"
+
+
+@pytest.mark.parametrize("stdin", ["10\nq\n", "10\n"], ids=["q", "end-of-input"])
+def test_menu_quits_without_saving(home, stdin):
+    result = run_install_sh(MENU_SCRIPT, home, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "    Nothing was installed."
+    assert not (home / CHOICE_FILE).exists()
 
 
 def test_only_adds_what_is_missing_of_the_core_group(home):
@@ -1602,10 +1753,13 @@ def test_print_changes(home, before, expected):
 
 def test_print_list_wraps_at_80_columns(home):
     items = [f"package-{i} 1.2.{i}" for i in range(20)]
-    result = run_install_sh('source "$1"; shift; print_list "$@"', home, *items)
-    lines = result.stdout.splitlines()
-    assert len(lines) > 1 and all(len(line) <= 80 for line in lines), result.stderr
-    assert " ".join(line.strip() for line in lines) == ", ".join(items)
+    result = run_install_sh('source "$1"; shift; print_list "$@"', home, "  1 [x] ", *items)
+    first, *rest = result.stdout.splitlines()
+    assert rest and all(len(line) <= 80 for line in [first, *rest]), result.stderr
+    assert first.startswith("  1 [x] package-0 1.2.0, ")
+    # the other lines are indented like the first item
+    assert all(re.match(r" {8}\S", line) for line in rest)
+    assert " ".join([first[8:], *map(str.strip, rest)]) == ", ".join(items)
 
 
 # Every step is replaced, and PATH holds only what printing the list needs
@@ -1640,6 +1794,34 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
         assert heading == f"==> App-env-installer: {mode} on macOS"
         changes = rest.index("steps: 7") + 1
         assert rest[changes : changes + 3] == ["", "    Installed (1):", "      fd 10.5.2"]
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "menu"),
+    [([], {}, True), (["-y"], {}, False), (["--upgrade"], {}, False), ([], {"CI": "true"}, False)],
+    ids=["no-options", "yes", "upgrade", "ci"],
+)
+def test_main_shows_the_menu_only_without_options(tmp_path, home, args, env, menu):
+    path = tool_path(tmp_path, "cat", "dirname", "mkdir", "mktemp", "rm")
+    output = run_install_sh_on_a_terminal(MAIN_SCRIPT, home, path, *args, keys="10\n\n", env=env)
+    assert ("Groups to install" in output) is menu
+    # drawn over the first one
+    assert (re.search(r"\x1b\[\d+A\x1b\[J\n    Groups to install", output) is not None) is menu
+    assert (home / CHOICE_FILE).exists() is menu
+    assert ("Not in this run: cloud" in output) is not menu
+    assert "steps: 7" in output
+
+
+def test_main_names_the_saved_choice(tmp_path, home):
+    write_choice(home, "-ai\n")
+    path = tool_path(tmp_path, "cat", "dirname", "mktemp", "rm")
+    result = run_install_sh(MAIN_SCRIPT, home, path, "--upgrade")
+    lines = result.stdout.splitlines()
+    assert lines[1:3] == [
+        f"    Using the groups saved in ~/{CHOICE_FILE}.",
+        "    To change them, run install.sh without options.",
+    ], result.stderr
+    assert "    Not in this run: ai cloud" in lines
 
 
 # Each stub answers only for the expected user, so a wrong lookup prints nothing

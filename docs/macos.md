@@ -19,7 +19,7 @@ bash install.sh --skip ai,fonts     # leave out groups of packages
 bash install.sh --help
 ```
 
-The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+Without options, it first asks which groups of packages to install ([details](configuration.md#choosing-groups)). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
 1. Install Homebrew (if missing), then Go, uv and zsh from the [Brewfile](../packages/Brewfile).

@@ -17,6 +17,9 @@ ONLY=""
 SKIP=""
 # Only show the packages (--list)
 LIST=0
+# How the groups differ from the default ones, e.g. " -ai +cloud": as saved by the menu, and --cloud
+CHOICE=""
+CHOICE_FILE="${HOME}/.config/app-env-installer/groups"
 # The groups of packages/catalog.txt (read_catalog); GROUP_WHEN is "optional" or empty
 GROUP_IDS=()
 GROUP_TITLES=()
@@ -64,9 +67,15 @@ CURL_RETRY=(--retry 3 --connect-timeout 10)
 
 ####### Output, arguments and shared helpers #######
 
-# Print $2 in color $1 on a terminal; plain when piped (CI logs) or NO_COLOR is set
+# Whether to print colors: on a terminal, but not when piped (CI logs) or when NO_COLOR is set
+COLOR=0
+if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    COLOR=1
+fi
+
+# Print $2 in color $1
 function paint() {
-    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    if ((COLOR == 1)); then
         printf '\033[%sm%s\033[0m' "$1" "$2"
     else
         printf '%s' "$2"
@@ -104,17 +113,19 @@ function print_summary() {
     done
 }
 
-# Print the arguments as a list, wrapped to 80 columns
+# Print the arguments after $1 as a list behind $1, wrapped to 80 columns
 function print_list() {
-    local item line=""
+    local prefix="$1" item line=""
+    shift
     for item in "$@"; do
-        if [[ -n "${line}" ]] && ((${#line} + ${#item} > 71)); then
-            echo "      ${line},"
+        if [[ -n "${line}" ]] && ((${#prefix} + ${#line} + ${#item} > 77)); then
+            echo "${prefix}${line},"
+            prefix="${prefix//?/ }"
             line=""
         fi
         line+="${line:+, }${item}"
     done
-    echo "      ${line}"
+    echo "${prefix}${line}"
 }
 
 # Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
@@ -144,9 +155,11 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS] [--list]
+Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS] [--list] [-y]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
+On a terminal and without options, it asks which groups of packages to install
+and remembers the answer for later runs.
 
 Options:
   --upgrade      Also upgrade what is already installed (packages, release
@@ -158,6 +171,7 @@ Options:
   --only GROUPS  Install only these groups, e.g. --only go or --only git,search
   --list         Show the packages of each group and what they are for, then
                  exit without installing anything
+  -y, --yes      Do not ask which groups to install (nor does any other option)
   -h, --help     Show this help and exit
 
 --list shows the names of the groups in brackets.
@@ -177,6 +191,8 @@ function parse_args() {
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
             --list) LIST=1 ;;
+            # menu_wanted wants no arguments at all
+            -y | --yes) ;;
             --only | --skip)
                 if [[ "${2:-}" != [[:alnum:]]* ]]; then
                     usage_error "$1 takes a comma-separated list of groups"
@@ -366,7 +382,21 @@ function read_versions() {
     done
 }
 
-# Set RUN_GROUPS from the options
+# Set CHOICE from what the menu saved in an earlier run
+function read_choice() {
+    local line
+    if [[ ! -f "${CHOICE_FILE}" ]]; then
+        return
+    fi
+    while read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            -core) ;;
+            -* | +*) CHOICE+=" ${line}" ;;
+        esac
+    done < "${CHOICE_FILE}"
+}
+
+# Set RUN_GROUPS from the options and CHOICE
 function select_groups() {
     local i id given
     read -r -a given <<< "${ONLY}${SKIP}"
@@ -379,14 +409,17 @@ function select_groups() {
         usage_error "The core group cannot be skipped: the installers need it"
     fi
 
+    if ((CLOUD == 1)); then
+        CHOICE+=" +cloud"
+    fi
     RUN_GROUPS=" "
     for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
         id="${GROUP_IDS[i]}"
         if [[ -n "${ONLY}" ]]; then
             [[ "${ONLY} " == *" ${id} "* ]] || continue
-        elif [[ "${SKIP} " == *" ${id} "* ]]; then
+        elif [[ "${SKIP} " == *" ${id} "* || "${CHOICE} " == *" -${id} "* ]]; then
             continue
-        elif [[ "${GROUP_WHEN[i]}" == optional && ("${id}" != cloud || "${CLOUD}" == 0) ]]; then
+        elif [[ "${GROUP_WHEN[i]}" == optional && "${CHOICE} " != *" +${id} "* ]]; then
             continue
         fi
         RUN_GROUPS+="${id} "
@@ -449,6 +482,113 @@ function show_packages() {
     fi
 }
 
+# Succeeds when main, called with $1 arguments, should ask which groups to install
+function menu_wanted() {
+    [[ "$1" == 0 && -t 0 && -t 1 && -z "${CI:-}" ]]
+}
+
+# Print the groups with the IDs $@: whether each is in the run, and its packages. They are numbered
+# from 0, which is core and stays blank, because it cannot be switched off
+function print_menu() {
+    local i id n=0 mark missing names
+    for id in "$@"; do
+        mark=" "
+        if in_run "${id}"; then mark="x"; fi
+        names=()
+        for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+            if [[ "${GROUP_IDS[ITEM_GROUPS[i]]}" == "${id}" ]]; then
+                missing="+"
+                if [[ -n "${ITEM_VERSIONS[i]}" ]]; then missing=""; fi
+                names+=("${missing}${ITEM_NAMES[i]}")
+            fi
+        done
+        print_list "$(printf '     %2s [%s] %-6s  ' "${n#0}" "${mark}" "${id}")" "${names[@]}"
+        n=$((n + 1))
+    done
+}
+
+# Let the user change RUN_GROUPS, and save it for later runs
+function choose_groups() {
+    local i id menu newlines lines=0 note="" reply words ids=()
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        # Without the groups that have nothing for this OS
+        if [[ " ${ITEM_GROUPS[*]} " == *" ${i} "* ]]; then ids+=("${GROUP_IDS[i]}"); fi
+    done
+
+    while true; do
+        menu=$'\n'"    Groups to install (+ is not installed yet, core is always included):"$'\n\n'
+        menu+="$(print_menu "${ids[@]}")"$'\n\n'"${note}"
+        menu+="    Type numbers to switch groups, l to list the packages or q to quit."
+        if ((COLOR == 1 && lines > 0)); then
+            # Go up and clear, to draw over the last menu
+            printf '\033[%dA\033[J' "${lines}"
+        fi
+        # The menu and the line of the prompt
+        newlines="${menu//[!$'\n']/}"
+        lines=$((${#newlines} + 2))
+        menu="${menu//\[x\]/$(paint 32 "[x]")}"
+        echo "${menu// +/ $(paint 32 +)}"
+        if ! read -r -p "    Press Enter to install: " reply; then
+            echo
+            reply=q
+        fi
+
+        note=""
+        read -r -a words <<< "${reply//,/ }"
+        if ((${#words[@]} == 0)); then
+            break
+        fi
+        for ((i = 0; i < ${#words[@]}; i++)); do
+            id="${words[i]}"
+            case "${id}" in
+                q)
+                    echo "    Nothing was installed."
+                    exit 0
+                    ;;
+                l)
+                    RUN_SOURCES=" ${ITEM_SOURCES[*]} "
+                    echo
+                    show_packages
+                    # The next menu goes below the list
+                    lines=0
+                    continue
+                    ;;
+                [0-9] | [0-9][0-9]) id="${ids[10#${id}]:-${id}}" ;;
+            esac
+            if [[ "${id}" == core ]]; then
+                note+="    The installers need core."$'\n'
+            elif [[ " ${ids[*]} " != *" ${id} "* ]]; then
+                note+="    There is no group ${id}."$'\n'
+            elif in_run "${id}"; then
+                RUN_GROUPS="${RUN_GROUPS/ ${id} / }"
+            else
+                RUN_GROUPS+="${id} "
+            fi
+        done
+    done
+    save_choice
+}
+
+# Keep how RUN_GROUPS differs from the default groups for later runs
+function save_choice() {
+    local i id choice=""
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        id="${GROUP_IDS[i]}"
+        if [[ "${GROUP_WHEN[i]}" == optional ]]; then
+            if in_run "${id}"; then choice+="+${id}"$'\n'; fi
+        elif ! in_run "${id}"; then
+            choice+="-${id}"$'\n'
+        fi
+    done
+    if [[ -z "${choice}" ]]; then
+        rm -f "${CHOICE_FILE}"
+        return
+    fi
+    mkdir -p "${CHOICE_FILE%/*}"
+    printf '%s' "${choice}" > "${CHOICE_FILE}"
+    echo "    Saved in ~${CHOICE_FILE#"${HOME}"}; later runs use the same groups."
+}
+
 # Print what this run installed and upgraded; $@ is ITEM_VERSIONS from before it
 function print_changes() {
     local before i=0 now installed=() upgraded=()
@@ -469,11 +609,11 @@ function print_changes() {
     fi
     if ((${#installed[@]} > 0)); then
         echo "    Installed (${#installed[@]}):"
-        print_list "${installed[@]}"
+        print_list "      " "${installed[@]}"
     fi
     if ((${#upgraded[@]} > 0)); then
         echo "    Upgraded (${#upgraded[@]}):"
-        print_list "${upgraded[@]}"
+        print_list "      " "${upgraded[@]}"
     fi
 }
 
@@ -1099,17 +1239,9 @@ function main() {
     detect_os
     load_env
     read_catalog
+    read_choice
     select_groups
-    read_versions
-    select_sources
-    if ((LIST == 1)); then
-        heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
-        show_packages
-        return
-    fi
-    plan_steps
 
-    local before=("${ITEM_VERSIONS[@]}")
     local mode="install" hint="" groups="${RUN_GROUPS# }"
     if ((UPGRADE == 1)); then
         mode="upgrade"
@@ -1118,11 +1250,29 @@ function main() {
         groups="${groups% }"
         mode+=" only ${groups// /, }"
     fi
+    if ((LIST == 1)); then
+        heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
+    else
+        heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
+    fi
+    read_versions
+    if menu_wanted $#; then
+        choose_groups
+    elif [[ -z "${ONLY}" && -f "${CHOICE_FILE}" ]]; then
+        echo "    Using the groups saved in ~${CHOICE_FILE#"${HOME}"}."
+        echo "    To change them, run install.sh without options."
+    fi
+    select_sources
+    show_packages
+    if ((LIST == 1)); then
+        return
+    fi
+
+    plan_steps
+    local before=("${ITEM_VERSIONS[@]}")
     if in_run shell; then
         hint=" Open a new terminal to load the shell config."
     fi
-    heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
-    show_packages
     run_steps "${STEPS[@]}"
     print_changes "${before[@]}"
 

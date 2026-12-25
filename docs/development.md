@@ -10,7 +10,7 @@ Run `make` (or `make help`) to list all targets with descriptions. On Windows, `
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `make help`         | Default target. Lists all targets and their descriptions.                                                    |
 | `make list`         | Shows every package and what it is for, without installing anything ([details](configuration.md#package-list)). `CLOUD=1` adds the cloud CLIs. |
-| `make install`      | Full bootstrap via `install.sh` (Windows: `install.ps1`): OS packages, Python (from `.python-version`), `install.py -a -y`, `chsh` to zsh. Uses `sudo` and modifies `$HOME`. `CLOUD=1` adds the [cloud CLIs](configuration.md#optional-cloud-clis) (`--cloud`; Windows: `-Cloud`). |
+| `make install`      | Full bootstrap via `install.sh` (Windows: `install.ps1`): OS packages, Python (from `.python-version`), `install.py -a -y`, `chsh` to zsh. Uses `sudo` and modifies `$HOME`. On a terminal it first asks [which groups](configuration.md#choosing-groups) to install. `CLOUD=1` adds the [cloud CLIs](configuration.md#optional-cloud-clis) (`--cloud`; Windows: `-Cloud`). |
 | `make upgrade`      | Like `install`, plus `--upgrade` (Windows: `-Upgrade`): also upgrades what is already installed ([details](configuration.md#updating)). `CLOUD=1` includes the cloud CLIs. |
 | `make go_upgrade`   | Upgrades only Go, then the Go tools ([details](configuration.md#upgrading-only-go-or-only-the-cloud-clis)). |
 | `make cloud_upgrade` | Upgrades only the cloud CLIs, and installs missing ones ([details](configuration.md#upgrading-only-go-or-only-the-cloud-clis)). |
