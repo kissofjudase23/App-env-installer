@@ -18,8 +18,11 @@ ONLY=""
 LIST=0
 # "function|Title" steps plan_steps picks for main
 STEPS=()
-# "[i/N] Title" of the step run_steps is in, for on_error
+# "[i/N] Title" of the step run_steps is in, for on_error and on_exit
 CURRENT_STEP=""
+# When that step started, and the seconds each step before it took
+STEP_START=0
+STEP_SECONDS=()
 # The background Go tools build (start_go_tools) and its output
 GO_TOOLS_PID=""
 GO_TOOLS_LOG=""
@@ -58,10 +61,29 @@ function duration() {
     echo "$(($1 / 60))m$(($1 % 60))s"
 }
 
-# Print the plan, then run each "function|Title" argument under a "==> [i/N] Title" heading and
-# print how long it took
+# Print how each "function|Title" argument ended. STEP_SECONDS has one entry per step that ran,
+# the last of them the failed one while CURRENT_STEP is set
+function print_summary() {
+    local step state took i=0 ran=${#STEP_SECONDS[@]}
+    echo
+    echo "    Summary:"
+    for step in "$@"; do
+        state="not run" took=""
+        if ((i < ran)); then
+            state="done" took="$(duration "${STEP_SECONDS[i]}")"
+        fi
+        i=$((i + 1))
+        if ((i == ran)) && [[ -n "${CURRENT_STEP}" ]]; then
+            state="failed"
+        fi
+        printf '      %2d. %-7s  %6s  %s\n' "${i}" "${state}" "${took}" "${step#*|}"
+    done
+}
+
+# Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
+# how long it took, then the summary (on_exit prints it when a step fails)
 function run_steps() {
-    local step start i=0 total=$#
+    local step i=0 total=$#
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
@@ -74,11 +96,13 @@ function run_steps() {
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
         echo
         heading "==> ${CURRENT_STEP}"
-        start="${SECONDS}"
+        STEP_START="${SECONDS}"
         "${step%%|*}"
-        echo "    [${i}/${total}] took $(duration $((SECONDS - start)))"
+        STEP_SECONDS+=("$((SECONDS - STEP_START))")
+        echo "    [${i}/${total}] took $(duration "${STEP_SECONDS[i - 1]}")"
     done
     CURRENT_STEP=""
+    print_summary "$@"
 }
 
 function usage() {
@@ -565,13 +589,16 @@ function load_brew_env() {
     done
 }
 
-# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
-# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
+# One brew bundle of the Brewfiles $@ (stdin without any). Without --upgrade only install what is
+# missing, like winget import --no-upgrade; an explicit --upgrade also wins over
+# HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
-        brew bundle install --upgrade --file="$1"
+        cat "$@" | brew bundle install --upgrade --file=-
     else
-        brew bundle install --no-upgrade --file="$1"
+        # greedy only matters to upgrades, and brew installs a cask that has it on its own, after
+        # the batch whose downloads run concurrently
+        cat "$@" | sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
     fi
 }
 
@@ -590,11 +617,11 @@ function setup_brew() {
     fi
 }
 
-function install_brew_go_uv_for_darwin() {
+function install_brew_basics_for_darwin() {
     setup_brew
     # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
-    # the later brew bundle from replacing it during that build
-    grep -E '^brew "(go|uv)"$' packages/Brewfile | brew_bundle -
+    # the later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
+    grep -E '^brew "(go|uv|zsh)"$' packages/Brewfile | brew_bundle
 }
 
 function install_pkgs_for_darwin() {
@@ -608,13 +635,13 @@ function install_pkgs_for_darwin() {
         echo "Replacing the claude-code cask with claude-code@latest..."
         brew uninstall --cask claude-code
     fi
-    cat "${brewfiles[@]}" | brew_bundle -
+    brew_bundle "${brewfiles[@]}"
 }
 
 # --only go
 function install_go_for_darwin() {
     setup_brew
-    grep -E '^brew "go"$' packages/Brewfile | brew_bundle -
+    grep -E '^brew "go"$' packages/Brewfile | brew_bundle
 }
 
 # --only cloud
@@ -630,7 +657,7 @@ function install_cloud_pkgs_for_darwin() {
 function start_go_tools() {
     # No argument: uv reads the version from .python-version
     uv python install --default
-    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     uv sync --locked --no-dev --inexact
     local args=(-t -y)
@@ -652,8 +679,14 @@ function install_py() {
     uv run --locked --no-dev install.py "${args[@]}"
 }
 
-function run_install_py() {
-    install_py -d -f -g
+# Before the packages, so a package that fails does not leave the machine without its dotfiles.
+# Not install_py: install.py warns that --upgrade does nothing for these
+function link_dotfiles() {
+    uv run --locked --no-dev install.py -d -g -y
+}
+
+function install_fonts() {
+    install_py -f
 }
 
 # --only go: no other step to run meanwhile, so the Go tools build in the foreground
@@ -702,7 +735,7 @@ function change_default_shell_to_zsh() {
 
     if [ "$(login_shell)" != "${zsh_path}" ]; then
         echo "Changing default shell to ${zsh_path}..."
-        # sudo reuses the credentials cached by earlier steps; plain chsh asks for a password
+        # Unlike plain chsh, sudo asks for no password while it has one cached
         sudo chsh -s "${zsh_path}" "$(id -un)"
     else
         echo "Default shell is already ${zsh_path}, skip chsh"
@@ -735,7 +768,11 @@ function plan_steps() {
         return
     fi
 
-    # Steps from here to wait_go_tools run while the Go tools compile
+    # Steps from start_go_tools to wait_go_tools run while the Go tools compile. The login shell
+    # changes early: it can ask for a password, which should not wait until everything is installed
+    # (caching it up front does not help, since brew resets sudo's cached credentials)
+    local shell="change_default_shell_to_zsh|Make zsh the default shell"
+    local dotfiles="link_dotfiles|Run install.py (dotfiles, git repos)"
     go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
     case "${DETECTED_OS}" in
         Darwin)
@@ -744,8 +781,10 @@ function plan_steps() {
                 listed+=" + Brewfile.cloud"
             fi
             STEPS=(
-                "install_brew_go_uv_for_darwin|${missing} Homebrew, Go and uv"
+                "install_brew_basics_for_darwin|${missing} Homebrew, Go, uv and zsh"
+                "${shell}"
                 "start_go_tools|${go_tools}"
+                "${dotfiles}"
                 "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
             )
             ;;
@@ -756,29 +795,42 @@ function plan_steps() {
             fi
             STEPS=(
                 "install_pkgs_for_ubuntu|${missing} ${apt}"
+                "${shell}"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
                 "start_go_tools|${go_tools}"
+                "${dotfiles}"
                 "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
             if ((CLOUD == 1)); then
                 STEPS+=("${ubuntu_cloud[@]}")
             fi
+            # macOS gets its fonts from the Brewfile
+            STEPS+=("install_fonts|Run install.py (fonts)")
             ;;
     esac
-    STEPS+=(
-        "run_install_py|Run install.py (dotfiles, fonts, git repos)"
-        "wait_go_tools|Wait for the Go tools build"
-        "change_default_shell_to_zsh|Make zsh the default shell"
-    )
+    STEPS+=("wait_go_tools|Wait for the Go tools build")
+}
+
+# main's EXIT trap; CURRENT_STEP is still set when a step failed, called exit or was interrupted
+function on_exit() {
+    stop_go_tools
+    rm -rf "${WORK_DIR}"
+    if [[ -n "${CURRENT_STEP}" ]]; then
+        STEP_SECONDS+=("$((SECONDS - STEP_START))")
+        {
+            print_summary "${STEPS[@]}"
+            echo "    Fix the error above and run the same command again; it skips what is installed."
+        } >&2
+    fi
 }
 
 function main() {
     parse_args "$@"
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
-    trap 'stop_go_tools; rm -rf "${WORK_DIR}"' EXIT
+    trap on_exit EXIT
 
     detect_os
     if ((LIST == 1)); then

@@ -31,7 +31,8 @@ Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api
 `install.ps1` runs on the built-in Windows PowerShell 5.1 and will:
 1. Run `winget import` for Go and uv from [packages/winget-packages.json](../packages/winget-packages.json).
 2. Run `uv python install --default` (new PowerShell 7 windows get `python` from uv through `~/.local/bin`, ahead of the Microsoft Store placeholder) and start `go install` of the Go tools in the background (`uv run --locked --no-dev install.py -t -y`, only the runtime dependencies).
-3. Meanwhile, run `winget import` for the other packages, install the PSScriptAnalyzer (for `make pslint`) and PSFzf PowerShell modules for the current user, and run `install.py -d -f -g -y`, which writes the `~/.gitconfig`, PowerShell `$PROFILE` and Neovim `init.vim` stubs (see [Dotfiles Linked](configuration.md#dotfiles-linked)), creates `~/.gitconfig.local` and installs the Meslo and Mononoki Nerd Fonts for the current user (`%LOCALAPPDATA%\Microsoft\Windows\Fonts`); then wait for the Go tools.
+3. Meanwhile, run `install.py -d -y`, which writes the `~/.gitconfig`, PowerShell `$PROFILE` and Neovim `init.vim` stubs (see [Dotfiles Linked](configuration.md#dotfiles-linked)) and creates `~/.gitconfig.local`.
+4. Run `winget import` for the other packages, install the PSScriptAnalyzer (for `make pslint`) and PSFzf PowerShell modules for the current user, and run `install.py -f -g -y`, which installs the Meslo and Mononoki Nerd Fonts for the current user (`%LOCALAPPDATA%\Microsoft\Windows\Fonts`); then wait for the Go tools.
 
 An existing `~/.gitconfig` is backed up as `~/.gitconfig.bak.<timestamp>`; move your `[user]` section from it into `~/.gitconfig.local`.
 

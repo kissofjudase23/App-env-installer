@@ -10,10 +10,11 @@ Two-stage install: [install.sh](../install.sh) (macOS/Ubuntu) or [install.ps1](.
 
 Both scripts:
 
-- Install only what is missing (`brew bundle install --no-upgrade`, `apt-get install --no-upgrade`, `winget import --no-upgrade`). `--upgrade` / `-Upgrade` also upgrades them and passes `--upgrade` to both install.py runs.
+- Install only what is missing (`brew bundle install --no-upgrade`, `apt-get install --no-upgrade`, `winget import --no-upgrade`). `--upgrade` / `-Upgrade` also upgrades them and passes `--upgrade` to the install.py runs it affects (Go tools and fonts).
 - Build the Go tools in the background. As soon as Go and uv exist, they run `uv python install --default` and one `uv sync --locked --no-dev --inexact`, then start `uv run --locked --no-dev install.py -t -y`; the remaining package steps run while it compiles.
-  - The single sync keeps the two install.py runs from syncing `.venv` together. It installs runtime deps only; `--inexact` keeps the dev group that the first `uv run` of a make target adds.
-  - Near the end they run `uv run --locked --no-dev install.py -d -f -g -y`, then wait for the build, print its output and fail with its exit code. A build that a failed step (or Ctrl-C) left running is killed.
+  - The single sync keeps install.py runs from syncing `.venv` together. It installs runtime deps only; `--inexact` keeps the dev group that the first `uv run` of a make target adds.
+  - Right after that they link the dotfiles (`install.py -d -g`; `-d` on Windows, where Git comes with a later step), so a package that fails does not leave the machine without them.
+  - Near the end they install the fonts (`install.py -f`; `-f -g` on Windows; no such step on macOS, whose fonts are in the Brewfile), then wait for the build, print its output and fail with its exit code. A build that a failed step (or Ctrl-C) left running is killed.
 - Add aws, az, gcloud and terraform only with `--cloud` / `-Cloud`.
 - With `--only go|cloud` / `-Only Go|Cloud`, run only that part, on a machine that is already set up (`make go_upgrade` and `make cloud_upgrade` add the upgrade flag): Go, then `install.py -t` in the foreground; or the cloud CLIs. On Ubuntu this is the only way to upgrade the Go bootstrap.
 - Print the packages of the run before its steps (`show_packages` / `Show-Package`), or only that with `--list` / `-List`. Both read [packages/catalog.txt](../packages/catalog.txt), plain text because a fresh machine has no Python yet, and show an item when one of its sources (`brew:`, `apt:`, `winget:`, `go:`, ...) belongs to the OS. It never decides what gets installed; [tests/test_catalog.py](../tests/test_catalog.py) keeps it in step with the lists that do.
@@ -23,8 +24,8 @@ Both scripts:
 
 - `detect_os` reads `OS_RELEASE` (`/etc/os-release`) and refuses Ubuntu older than 24.04. `plan_steps` builds the step list.
 - macOS:
-  - Installs Homebrew if missing, then bundles the `go` and `uv` lines of `packages/Brewfile` (`install_brew_go_uv_for_darwin`; `--upgrade` runs `brew update` first).
-  - After starting the Go tools build, runs `brew bundle` of the whole `packages/Brewfile`. `--cloud` appends `packages/Brewfile.cloud` to the same `brew bundle --file=-`: one batch, whose downloads run concurrently. `gcloud-cli` is `greedy: true` there, because brew never upgrades casks marked as updating themselves otherwise.
+  - Installs Homebrew if missing, then bundles the `go`, `uv` and `zsh` lines of `packages/Brewfile` (`install_brew_basics_for_darwin`; `--upgrade` runs `brew update` first).
+  - After starting the Go tools build, runs `brew bundle` of the whole `packages/Brewfile`. `--cloud` appends `packages/Brewfile.cloud` to the same `brew bundle --file=-`: one batch, whose downloads run concurrently. `gcloud-cli` is `greedy: true` there, because brew never upgrades casks marked as updating themselves otherwise. brew also installs a cask with that option on its own after the batch, so `brew_bundle` drops it without `--upgrade`, where it has no effect.
   - Before that bundle, uninstalls the `claude-code` cask an older Brewfile installed: it conflicts with `claude-code@latest`, and `brew bundle` would fail.
 - Ubuntu, in order:
   - Adds the gh apt repo, and with `--cloud` the Microsoft, Google and HashiCorp ones (`add_cloud_apt_repos`, `add_apt_repo`), before the one `apt-get update`. `apt_suite` falls back to `noble` while a vendor lacks the running codename.
@@ -34,8 +35,8 @@ Both scripts:
   - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta and starship when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
   - `--upgrade` reinstalls each of those unless `release_is_latest` finds that its `--version` already reports the latest release tag.
   - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`; HTTPS only, AWS publishes no checksum).
-- The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`), `run_install_py` and `wait_go_tools`; the `EXIT` trap (`stop_go_tools`) kills a leftover build.
-- Last, `sudo chsh` to zsh when `login_shell` (dscl/getent, not the stale `$SHELL`) differs.
+- The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`on_exit`, which calls `stop_go_tools`) kills a leftover build.
+- `sudo chsh` to zsh, when `login_shell` (dscl/getent, not the stale `$SHELL`) differs, runs right after the first package step, which installs zsh: on macOS it can be the first command that needs a password, and nobody should have to wait for that. A `sudo -v` up front would not help, because brew resets sudo's cached credentials.
 
 `install.ps1` (Windows PowerShell 5.1 compatible, `Set-StrictMode` + `$ErrorActionPreference = 'Stop'`, native commands through `Invoke-Native`). `Get-InstallStep` builds the step list, whose actions read `$Upgrade` from `Main`:
 
@@ -49,7 +50,7 @@ Both scripts:
   - `Microsoft.PowerShell` is skipped while any pwsh runs: its MSI cannot replace a running pwsh.
   - `Microsoft.WindowsTerminal` is skipped while it runs: its MSIX upgrade would close the terminal the installer runs in.
 - `-Cloud` imports [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) the same way (`Install-WingetPackage -File`).
-- Then it reloads `PATH` from the registry, installs the PSScriptAnalyzer + PSFzf modules via pwsh, runs install.py (`Invoke-InstallPy`) and waits for the build (`Wait-GoTool`). `Main`'s `finally` runs `taskkill /T` on a leftover build.
+- Then it reloads `PATH` from the registry, installs the PSScriptAnalyzer + PSFzf modules via pwsh, runs install.py for the fonts (`Invoke-InstallPy`) and waits for the build (`Wait-GoTool`). `Main`'s `finally` runs `taskkill /T` on a leftover build.
 - Neovim comes from winget (no vim on Windows).
 
 ## Stage 2: install.py
@@ -81,6 +82,7 @@ Both scripts:
 - Progress output: `install.sh` (`run_steps "func|Title" ...`), `install.ps1` (`Invoke-Step @{ Title; Action }`) and `install.py` (`run_steps` in `cli`) each build one step list, print it as the plan, then run each step under a `[i/N] Title` heading and name the step on failure.
   - A new step goes into that list, never as a bare call. The step functions themselves print no headings, only what they do or skip.
   - After each step they print how long it took (`install.py` not in a dry run).
+  - `install.sh` and `install.ps1` end with a summary of every step and its time, also when one fails (`print_summary`, from `run_steps` or the `EXIT` trap; `Show-StepSummary`).
 - A new GitHub-hosted binary on Ubuntu reuses `github_release_asset` / `install_github_binary` in `install.sh`, which verify the sha256 digest from the GitHub API:
   - Call them directly, not inside `$(...)`.
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.

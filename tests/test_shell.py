@@ -627,14 +627,16 @@ def uv_stub(tmp_path: Path) -> str:
 
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
 def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
-    script = GO_TOOLS_SCRIPT + "start_go_tools\nrun_install_py\nwait_go_tools\n"
+    script = GO_TOOLS_SCRIPT + "start_go_tools\nlink_dotfiles\ninstall_fonts\nwait_go_tools\n"
     result = run_install_sh(script, home, uv_stub, *args)
     # the build's output waits for wait_go_tools, after install.py's other actions
     assert result.stdout.splitlines() == [
         "uv python install --default",
         "uv sync --locked --no-dev --inexact",
         STARTED,
-        f"uv run --locked --no-dev install.py -d -f -g -y{flag}",
+        # install.py warns that --upgrade has no effect on these two
+        "uv run --locked --no-dev install.py -d -g -y",
+        f"uv run --locked --no-dev install.py -f -y{flag}",
         f"uv run --locked --no-dev install.py -t -y{flag}",
     ], result.stderr
 
@@ -707,6 +709,8 @@ parse_args "$@"
 """
 BREWFILE = (ROOT / "packages/Brewfile").read_text()
 BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
+# Without --upgrade: brew leaves a cask with an option like greedy out of its one batch
+BREWFILE_CLOUD_BATCHED = BREWFILE_CLOUD.replace('"gcloud-cli", greedy: true', '"gcloud-cli"')
 
 
 @pytest.mark.parametrize(
@@ -714,7 +718,11 @@ BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
     [
         ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE),
         (["--upgrade"], ["brew bundle install --upgrade --file=-"], BREWFILE),
-        (["--cloud"], ["brew bundle install --no-upgrade --file=-"], BREWFILE + BREWFILE_CLOUD),
+        (
+            ["--cloud"],
+            ["brew bundle install --no-upgrade --file=-"],
+            BREWFILE + BREWFILE_CLOUD_BATCHED,
+        ),
         (
             ["--upgrade", "--cloud"],
             ["brew bundle install --upgrade --file=-"],
@@ -755,10 +763,10 @@ def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home):
 @pytest.mark.parametrize(
     ("step", "brewfile"),
     [
-        ("install_brew_go_uv_for_darwin", 'brew "go"\nbrew "uv"\n'),
+        ("install_brew_basics_for_darwin", 'brew "go"\nbrew "uv"\nbrew "zsh"\n'),
         ("install_go_for_darwin", 'brew "go"\n'),
     ],
-    ids=["go-uv", "only-go"],
+    ids=["basics", "only-go"],
 )
 def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, step, brewfile):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, step, *args)
@@ -767,19 +775,26 @@ def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, 
 
 
 @pytest.mark.parametrize(
-    ("args", "expected"),
+    ("args", "expected", "brewfile"),
     [
-        ([], ["brew bundle install --no-upgrade --file=packages/Brewfile.cloud"]),
+        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE_CLOUD_BATCHED),
         (
             ["--upgrade"],
-            ["brew update", "brew bundle install --upgrade --file=packages/Brewfile.cloud"],
+            ["brew update", "brew bundle install --upgrade --file=-"],
+            BREWFILE_CLOUD,
         ),
     ],
     ids=["install", "upgrade"],
 )
-def test_install_cloud_pkgs_for_darwin(home, args, expected):
+def test_install_cloud_pkgs_for_darwin(home, args, expected, brewfile):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_cloud_pkgs_for_darwin", *args)
     assert result.stdout.splitlines() == expected, result.stderr
+    assert (home / "Brewfile.1").read_text() == brewfile
+
+
+def test_brewfile_cloud_upgrades_gcloud():
+    # brew only upgrades a cask that updates itself when it is greedy
+    assert BREWFILE_CLOUD_BATCHED != BREWFILE_CLOUD
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it
@@ -1139,15 +1154,24 @@ for step in "${STEPS[@]%%|*}"; do
     echo "${step}"
 done
 """
+# The login shell and the dotfiles come before the slow package steps
 UBUNTU_STEPS = [
     "install_pkgs_for_ubuntu",
+    "change_default_shell_to_zsh",
     "link_debian_renamed_tools",
     "install_go_for_ubuntu",
     "start_go_tools",
+    "link_dotfiles",
     "install_release_tools_for_ubuntu",
     "install_neovim_for_ubuntu",
 ]
-DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs_for_darwin"]
+DARWIN_STEPS = [
+    "install_brew_basics_for_darwin",
+    "change_default_shell_to_zsh",
+    "start_go_tools",
+    "link_dotfiles",
+    "install_pkgs_for_darwin",
+]
 
 
 @pytest.mark.parametrize(
@@ -1155,23 +1179,23 @@ DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs
     [
         ("Darwin", [], DARWIN_STEPS),
         ("Darwin", ["--cloud"], DARWIN_STEPS),
-        ("Linux", ["--upgrade"], UBUNTU_STEPS),
+        ("Linux", ["--upgrade"], [*UBUNTU_STEPS, "install_fonts"]),
         (
             "Linux",
             ["--cloud"],
-            [*UBUNTU_STEPS, "install_cloud_pkgs_for_ubuntu", "install_aws_cli_for_ubuntu"],
+            [
+                *UBUNTU_STEPS,
+                "install_cloud_pkgs_for_ubuntu",
+                "install_aws_cli_for_ubuntu",
+                "install_fonts",
+            ],
         ),
     ],
     ids=["darwin", "darwin-cloud", "linux", "linux-cloud"],
 )
 def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_steps):
     result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, *args)
-    assert result.stdout.splitlines() == [
-        *os_steps,
-        "run_install_py",
-        "wait_go_tools",
-        "change_default_shell_to_zsh",
-    ], result.stderr
+    assert result.stdout.splitlines() == [*os_steps, "wait_go_tools"], result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1349,7 +1373,7 @@ run_steps "$@"
 """
 
 
-def test_run_steps_prints_plan_then_numbered_steps(home):
+def test_run_steps_prints_plan_then_numbered_steps_then_summary(home):
     result = run_install_sh(STEPS_SCRIPT, home, "first|First step", "second|Second step")
     # stdout is a pipe here, so the headings carry no color codes
     assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
@@ -1364,6 +1388,10 @@ def test_run_steps_prints_plan_then_numbered_steps(home):
         "==> [2/2] Second step",
         "second ran",
         "    [2/2] took 0m0s",
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. done       0m0s  Second step",
     ], result.stderr
 
 
@@ -1378,3 +1406,37 @@ def test_run_steps_names_the_failed_step(home):
     assert result.returncode != 0
     assert "second ran" not in result.stdout
     assert "Error: step [2/2] Broken step failed" in result.stderr
+
+
+# main itself, with its steps replaced; $2 is what the second one runs
+FAILED_MAIN_SCRIPT = """
+source "$1"
+second="$2"
+shift 2
+detect_os() { DETECTED_OS=Darwin OS_LABEL=macOS; }
+show_packages() { :; }
+plan_steps() { STEPS=("first|First step" "second|Second step" "third|Third step"); }
+first() { :; }
+second() { eval "${second}"; }
+third() { echo "third ran"; }
+main
+"""
+
+
+@pytest.mark.parametrize(("command", "code"), [("false", 1), ("exit 3", 3)], ids=["fail", "exit"])
+def test_main_sums_up_the_steps_when_one_fails(tmp_path, home, command, code):
+    work = tmp_path / "work"
+    work.mkdir()
+    result = run_install_sh(FAILED_MAIN_SCRIPT, home, command, env={"TMPDIR": str(work)})
+    assert result.returncode == code
+    assert "third ran" not in result.stdout
+    assert re.sub(r"0m\d+s", "0m0s", result.stderr).splitlines()[-6:] == [
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. failed     0m0s  Second step",
+        "       3. not run          Third step",
+        "    Fix the error above and run the same command again; it skips what is installed.",
+    ]
+    # on_exit still removes WORK_DIR
+    assert not any(work.iterdir())

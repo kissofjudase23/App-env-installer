@@ -100,14 +100,37 @@ function Show-Package {
     }
 }
 
-# Print the plan, then run each @{ Title; Action } under a "==> [i/N] Title" heading and print how
-# long it took
+# Print how each step ended. $Elapsed has one entry per step that ran, the last of them the failed
+# one with -Failed
+function Show-StepSummary {
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Steps,
+        [Parameter(Mandatory)] [TimeSpan[]] $Elapsed,
+        [switch] $Failed
+    )
+    Write-Host ''
+    Write-Host '    Summary:'
+    for ($i = 0; $i -lt $Steps.Count; $i++) {
+        $state = 'not run'
+        $took = ''
+        if ($i -lt $Elapsed.Count) {
+            $state = 'done'
+            $took = Format-Duration $Elapsed[$i]
+            if ($Failed -and $i -eq $Elapsed.Count - 1) { $state = 'failed' }
+        }
+        Write-Host ('      {0,2}. {1,-7}  {2,6}  {3}' -f ($i + 1), $state, $took, $Steps[$i].Title)
+    }
+}
+
+# Print the plan, run each @{ Title; Action } under a "==> [i/N] Title" heading and print how long
+# it took, then the summary
 function Invoke-Step {
     param([Parameter(Mandatory)] [hashtable[]] $Steps)
     Write-Host '    Steps:'
     for ($i = 0; $i -lt $Steps.Count; $i++) {
         Write-Host "      $($i + 1). $($Steps[$i].Title)"
     }
+    $elapsed = @()
     for ($i = 0; $i -lt $Steps.Count; $i++) {
         $current = "[$($i + 1)/$($Steps.Count)] $($Steps[$i].Title)"
         Write-Host ''
@@ -117,10 +140,14 @@ function Invoke-Step {
             & $Steps[$i].Action
         } catch {
             Write-Host "Error: step $current failed" -ForegroundColor Red
+            Show-StepSummary $Steps ($elapsed + $stepTimer.Elapsed) -Failed
+            Write-Host '    Fix the error below and run the same command again; it skips what is installed.'
             throw
         }
-        Write-Host "    [$($i + 1)/$($Steps.Count)] took $(Format-Duration $stepTimer.Elapsed)"
+        $elapsed += $stepTimer.Elapsed
+        Write-Host "    [$($i + 1)/$($Steps.Count)] took $(Format-Duration $elapsed[-1])"
     }
+    Show-StepSummary $Steps $elapsed
 }
 
 function Assert-Windows {
@@ -267,7 +294,7 @@ function Install-GoTool {
     param([switch] $Upgrade)
     # No version argument: uv reads it from .python-version; --default adds python to ~/.local/bin
     Invoke-Native uv @('python', 'install', '--default')
-    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     Invoke-Native uv @('sync', '--locked', '--no-dev', '--inexact')
     $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-t', '-y')
@@ -282,9 +309,8 @@ function Install-GoTool {
     Write-Host 'Building the Go tools in the background; their output follows once they are done'
 }
 
-# By default everything but the Go tools, which Install-GoTool builds
 function Invoke-InstallPy {
-    param([string[]] $Actions = @('-d', '-f', '-g'), [switch] $Upgrade)
+    param([Parameter(Mandatory)] [string[]] $Actions, [switch] $Upgrade)
     $installArgs = @('run', '--locked', '--no-dev', 'install.py') + $Actions + '-y'
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
@@ -346,6 +372,12 @@ function Get-InstallStep {
             Title = 'Set up Python, then start building the Go tools in the background (install.py -t)'
             Action = { Install-GoTool -Upgrade:$Upgrade }
         },
+        # Before the packages, so a package that fails does not leave the machine without its dotfiles
+        @{
+            Title = 'Run install.py (dotfiles)'
+            # No -Upgrade: install.py warns that it does nothing for dotfiles
+            Action = { Invoke-InstallPy -Actions '-d' }
+        },
         @{
             Title = "$verb the other winget packages (packages\winget-packages.json)"
             Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
@@ -355,7 +387,11 @@ function Get-InstallStep {
     $steps += @(
         @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
         @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },
-        @{ Title = 'Run install.py (dotfiles, fonts, git repos)'; Action = { Invoke-InstallPy -Upgrade:$Upgrade } },
+        # git repos need the Git that winget just installed
+        @{
+            Title = 'Run install.py (fonts, git repos)'
+            Action = { Invoke-InstallPy -Actions '-f', '-g' -Upgrade:$Upgrade }
+        },
         @{ Title = 'Wait for the Go tools build'; Action = { Wait-GoTool } }
     )
     $steps

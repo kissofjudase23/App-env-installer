@@ -4,7 +4,7 @@
 
 ## Finding the step that failed
 
-`install.sh` and `install.ps1` print the packages and their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [3/9] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
+`install.sh` and `install.ps1` print the packages and their steps up front, then each one under a `==> [i/N] <step>` heading, followed by how long it took (`[i/N] took 1m5s`); `install.py` numbers its own actions as `--> [i/N] <action>`. When a step fails, the error names it (`Error: step [4/10] Bootstrap Go failed`). Scroll up to that heading for the output of the failing command. A summary at the end shows which steps are `done`, `failed` or `not run`. Fix the cause and run the same command again: it skips what is installed. Headings are colored only on a terminal; set `NO_COLOR=1` to turn the colors off there too.
 
 ## GitHub API rate limit (`returned error: 403` / `HTTP Error 403`)
 
@@ -30,7 +30,7 @@ Most dotfiles in `$HOME` are symlinks into this repo, so an installer that appen
 
 ## `chsh` asks for a password
 
-`install.sh` switches the login shell with `sudo chsh`, which reuses the sudo credentials of earlier steps; if they have expired, sudo asks once more. It runs only when your login shell differs from the first `zsh` on `PATH`; on macOS that is Homebrew's zsh, so a login shell of `/bin/zsh` is switched too.
+`install.sh` switches the login shell with `sudo chsh`, right after installing zsh in the first step, so a password prompt comes early (on Ubuntu it reuses the sudo credentials of the apt step). It runs only when your login shell differs from the first `zsh` on `PATH`; on macOS that is Homebrew's zsh, so a login shell of `/bin/zsh` is switched too.
 
 ## tmux still opens bash after the switch to zsh
 

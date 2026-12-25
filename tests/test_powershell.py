@@ -361,7 +361,7 @@ def test_install_ps1_shows_the_packages_before_the_steps(home, flags, mode):
     assert lines[:2] == [f"==> App-env-installer: {mode} on Windows", "    Packages:"], (
         result.stderr
     )
-    assert lines.index("      Fonts") < lines.index("steps: 7")
+    assert lines.index("      Fonts") < lines.index("steps: 8")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="checks the refusal outside Windows")
@@ -573,6 +573,7 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, up
     titles = [
         f"{verb} Go and uv (packages\\winget-packages.json)",
         "Set up Python, then start building the Go tools in the background (install.py -t)",
+        "Run install.py (dotfiles)",
         f"{verb} the other winget packages (packages\\winget-packages.json)",
     ]
     imports = [
@@ -588,9 +589,25 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, up
         *titles,
         "Reload PATH from the registry",
         "Install PowerShell modules (PSScriptAnalyzer, PSFzf)",
-        "Run install.py (dotfiles, fonts, git repos)",
+        "Run install.py (fonts, git repos)",
         "Wait for the Go tools build",
         *imports,
+    ], result.stderr
+
+
+@pytest.mark.parametrize(("flag", "suffix"), [("", ""), ("-Upgrade", " --upgrade")])
+def test_install_ps1_links_dotfiles_apart_from_the_fonts(home, flag, suffix):
+    script = INSTALL_STEP_SCRIPT.format(
+        install=INSTALL_PS1,
+        flags=flag,
+        upgrade="$true" if flag else "$false",
+        run="Run install.py*",
+    )
+    result = run_pwsh(script, home)
+    # install.py warns that --upgrade has no effect on the dotfiles
+    assert result.stdout.splitlines()[-2:] == [
+        "uv run --locked --no-dev install.py -d -y",
+        f"uv run --locked --no-dev install.py -f -g -y{suffix}",
     ], result.stderr
 
 
@@ -702,7 +719,7 @@ function Start-Process {{
 }}
 & {{
     Install-GoTool {flag}
-    Invoke-InstallPy {flag}
+    Invoke-InstallPy -Actions '-f', '-g' {flag}
     Wait-GoTool
 }} 6>&1
 """
@@ -720,7 +737,7 @@ def test_install_ps1_builds_go_tools_in_the_background(home, flag, suffix):
         f"> uv {build} (in the background)",
         f"start uv {build} in {ROOT.name}",
         "Building the Go tools in the background; their output follows once they are done",
-        f"uv run --locked --no-dev install.py -d -f -g -y{suffix}",
+        f"uv run --locked --no-dev install.py -f -g -y{suffix}",
         "go tools output",
         "go tools error",
     ], result.stderr
@@ -739,14 +756,14 @@ STEPS_SCRIPT = """
 $steps = @(
     @{{ Title = 'First step'; Action = {{ Write-Host 'first ran' }} }},
     @{{ Title = '{second}'; Action = {{ {action} }} }}
-)
+){more}
 Invoke-Step $steps 6>&1
 """
 
 
-def test_install_ps1_invoke_step_prints_plan_then_numbered_steps(home):
+def test_install_ps1_invoke_step_prints_plan_then_numbered_steps_then_summary(home):
     script = STEPS_SCRIPT.format(
-        install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'"
+        install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'", more=""
     )
     result = run_pwsh(script, home)
     assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
@@ -761,6 +778,10 @@ def test_install_ps1_invoke_step_prints_plan_then_numbered_steps(home):
         "==> [2/2] Second step",
         "second ran",
         "    [2/2] took 0m0s",
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. done       0m0s  Second step",
     ], result.stderr
 
 
@@ -774,8 +795,22 @@ def test_install_ps1_format_duration(home):
 
 
 def test_install_ps1_invoke_step_names_the_failed_step(home):
-    script = STEPS_SCRIPT.format(install=INSTALL_PS1, second="Broken step", action="throw 'boom'")
+    script = STEPS_SCRIPT.format(
+        install=INSTALL_PS1,
+        second="Broken step",
+        action="throw 'boom'",
+        more=" + @{ Title = 'Third step'; Action = { Write-Host 'third ran' } }",
+    )
     result = run_pwsh(script, home)
     assert result.returncode != 0
-    assert "Error: step [2/2] Broken step failed" in result.stdout
+    assert "third ran" not in result.stdout
+    assert re.sub(r"0m\d+s", "0m0s", result.stdout).splitlines()[-7:] == [
+        "Error: step [2/3] Broken step failed",
+        "",
+        "    Summary:",
+        "       1. done       0m0s  First step",
+        "       2. failed     0m0s  Broken step",
+        "       3. not run          Third step",
+        "    Fix the error below and run the same command again; it skips what is installed.",
+    ]
     assert "boom" in result.stderr
