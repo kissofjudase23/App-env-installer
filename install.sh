@@ -349,7 +349,7 @@ function installed_sources() {
             direct:go) if command -v go > /dev/null; then echo "${source} $(go env GOVERSION | sed 's/^go//')"; fi ;;
             direct:*)
                 case "${path}" in
-                    fzf | nvim | uv) path="$(command -v "${path}")" ;;
+                    fzf | nvim | uv) path="$(command -v "${path}" || true)" ;;
                     # An older apt copy of the others does not count
                     *) path="${RELEASE_BIN_DIR}/${path}" ;;
                 esac
