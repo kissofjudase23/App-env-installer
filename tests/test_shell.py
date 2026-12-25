@@ -627,14 +627,16 @@ def uv_stub(tmp_path: Path) -> str:
 
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
 def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
-    script = GO_TOOLS_SCRIPT + "start_go_tools\nrun_install_py\nwait_go_tools\n"
+    script = GO_TOOLS_SCRIPT + "start_go_tools\nlink_dotfiles\ninstall_fonts\nwait_go_tools\n"
     result = run_install_sh(script, home, uv_stub, *args)
     # the build's output waits for wait_go_tools, after install.py's other actions
     assert result.stdout.splitlines() == [
         "uv python install --default",
         "uv sync --locked --no-dev --inexact",
         STARTED,
-        f"uv run --locked --no-dev install.py -d -f -g -y{flag}",
+        # install.py warns that --upgrade has no effect on these two
+        "uv run --locked --no-dev install.py -d -g -y",
+        f"uv run --locked --no-dev install.py -f -y{flag}",
         f"uv run --locked --no-dev install.py -t -y{flag}",
     ], result.stderr
 
@@ -761,10 +763,10 @@ def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home):
 @pytest.mark.parametrize(
     ("step", "brewfile"),
     [
-        ("install_brew_go_uv_for_darwin", 'brew "go"\nbrew "uv"\n'),
+        ("install_brew_basics_for_darwin", 'brew "go"\nbrew "uv"\nbrew "zsh"\n'),
         ("install_go_for_darwin", 'brew "go"\n'),
     ],
-    ids=["go-uv", "only-go"],
+    ids=["basics", "only-go"],
 )
 def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, step, brewfile):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, step, *args)
@@ -1152,15 +1154,24 @@ for step in "${STEPS[@]%%|*}"; do
     echo "${step}"
 done
 """
+# The login shell and the dotfiles come before the slow package steps
 UBUNTU_STEPS = [
     "install_pkgs_for_ubuntu",
+    "change_default_shell_to_zsh",
     "link_debian_renamed_tools",
     "install_go_for_ubuntu",
     "start_go_tools",
+    "link_dotfiles",
     "install_release_tools_for_ubuntu",
     "install_neovim_for_ubuntu",
 ]
-DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs_for_darwin"]
+DARWIN_STEPS = [
+    "install_brew_basics_for_darwin",
+    "change_default_shell_to_zsh",
+    "start_go_tools",
+    "link_dotfiles",
+    "install_pkgs_for_darwin",
+]
 
 
 @pytest.mark.parametrize(
@@ -1168,23 +1179,23 @@ DARWIN_STEPS = ["install_brew_go_uv_for_darwin", "start_go_tools", "install_pkgs
     [
         ("Darwin", [], DARWIN_STEPS),
         ("Darwin", ["--cloud"], DARWIN_STEPS),
-        ("Linux", ["--upgrade"], UBUNTU_STEPS),
+        ("Linux", ["--upgrade"], [*UBUNTU_STEPS, "install_fonts"]),
         (
             "Linux",
             ["--cloud"],
-            [*UBUNTU_STEPS, "install_cloud_pkgs_for_ubuntu", "install_aws_cli_for_ubuntu"],
+            [
+                *UBUNTU_STEPS,
+                "install_cloud_pkgs_for_ubuntu",
+                "install_aws_cli_for_ubuntu",
+                "install_fonts",
+            ],
         ),
     ],
     ids=["darwin", "darwin-cloud", "linux", "linux-cloud"],
 )
 def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_steps):
     result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, *args)
-    assert result.stdout.splitlines() == [
-        *os_steps,
-        "run_install_py",
-        "wait_go_tools",
-        "change_default_shell_to_zsh",
-    ], result.stderr
+    assert result.stdout.splitlines() == [*os_steps, "wait_go_tools"], result.stderr
 
 
 @pytest.mark.parametrize(

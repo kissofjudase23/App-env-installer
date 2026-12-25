@@ -267,7 +267,7 @@ function Install-GoTool {
     param([switch] $Upgrade)
     # No version argument: uv reads it from .python-version; --default adds python to ~/.local/bin
     Invoke-Native uv @('python', 'install', '--default')
-    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     Invoke-Native uv @('sync', '--locked', '--no-dev', '--inexact')
     $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-t', '-y')
@@ -282,9 +282,8 @@ function Install-GoTool {
     Write-Host 'Building the Go tools in the background; their output follows once they are done'
 }
 
-# By default everything but the Go tools, which Install-GoTool builds
 function Invoke-InstallPy {
-    param([string[]] $Actions = @('-d', '-f', '-g'), [switch] $Upgrade)
+    param([Parameter(Mandatory)] [string[]] $Actions, [switch] $Upgrade)
     $installArgs = @('run', '--locked', '--no-dev', 'install.py') + $Actions + '-y'
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
@@ -346,6 +345,12 @@ function Get-InstallStep {
             Title = 'Set up Python, then start building the Go tools in the background (install.py -t)'
             Action = { Install-GoTool -Upgrade:$Upgrade }
         },
+        # Before the packages, so a package that fails does not leave the machine without its dotfiles
+        @{
+            Title = 'Run install.py (dotfiles)'
+            # No -Upgrade: install.py warns that it does nothing for dotfiles
+            Action = { Invoke-InstallPy -Actions '-d' }
+        },
         @{
             Title = "$verb the other winget packages (packages\winget-packages.json)"
             Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
@@ -355,7 +360,11 @@ function Get-InstallStep {
     $steps += @(
         @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
         @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },
-        @{ Title = 'Run install.py (dotfiles, fonts, git repos)'; Action = { Invoke-InstallPy -Upgrade:$Upgrade } },
+        # git repos need the Git that winget just installed
+        @{
+            Title = 'Run install.py (fonts, git repos)'
+            Action = { Invoke-InstallPy -Actions '-f', '-g' -Upgrade:$Upgrade }
+        },
         @{ Title = 'Wait for the Go tools build'; Action = { Wait-GoTool } }
     )
     $steps

@@ -30,7 +30,7 @@ Most dotfiles in `$HOME` are symlinks into this repo, so an installer that appen
 
 ## `chsh` asks for a password
 
-`install.sh` switches the login shell with `sudo chsh`, which reuses the sudo credentials of earlier steps; if they have expired, sudo asks once more. It runs only when your login shell differs from the first `zsh` on `PATH`; on macOS that is Homebrew's zsh, so a login shell of `/bin/zsh` is switched too.
+`install.sh` switches the login shell with `sudo chsh`, right after installing zsh in the first step, so a password prompt comes early (on Ubuntu it reuses the sudo credentials of the apt step). It runs only when your login shell differs from the first `zsh` on `PATH`; on macOS that is Homebrew's zsh, so a login shell of `/bin/zsh` is switched too.
 
 ## tmux still opens bash after the switch to zsh
 

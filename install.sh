@@ -593,11 +593,11 @@ function setup_brew() {
     fi
 }
 
-function install_brew_go_uv_for_darwin() {
+function install_brew_basics_for_darwin() {
     setup_brew
     # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
-    # the later brew bundle from replacing it during that build
-    grep -E '^brew "(go|uv)"$' packages/Brewfile | brew_bundle -
+    # the later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
+    grep -E '^brew "(go|uv|zsh)"$' packages/Brewfile | brew_bundle
 }
 
 function install_pkgs_for_darwin() {
@@ -633,7 +633,7 @@ function install_cloud_pkgs_for_darwin() {
 function start_go_tools() {
     # No argument: uv reads the version from .python-version
     uv python install --default
-    # Sync once up front, so the two install.py runs never sync .venv at the same time; runtime
+    # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     uv sync --locked --no-dev --inexact
     local args=(-t -y)
@@ -655,8 +655,14 @@ function install_py() {
     uv run --locked --no-dev install.py "${args[@]}"
 }
 
-function run_install_py() {
-    install_py -d -f -g
+# Before the packages, so a package that fails does not leave the machine without its dotfiles.
+# Not install_py: install.py warns that --upgrade does nothing for these
+function link_dotfiles() {
+    uv run --locked --no-dev install.py -d -g -y
+}
+
+function install_fonts() {
+    install_py -f
 }
 
 # --only go: no other step to run meanwhile, so the Go tools build in the foreground
@@ -705,7 +711,7 @@ function change_default_shell_to_zsh() {
 
     if [ "$(login_shell)" != "${zsh_path}" ]; then
         echo "Changing default shell to ${zsh_path}..."
-        # sudo reuses the credentials cached by earlier steps; plain chsh asks for a password
+        # Unlike plain chsh, sudo asks for no password while it has one cached
         sudo chsh -s "${zsh_path}" "$(id -un)"
     else
         echo "Default shell is already ${zsh_path}, skip chsh"
@@ -738,7 +744,11 @@ function plan_steps() {
         return
     fi
 
-    # Steps from here to wait_go_tools run while the Go tools compile
+    # Steps from start_go_tools to wait_go_tools run while the Go tools compile. The login shell
+    # changes early: it can ask for a password, which should not wait until everything is installed
+    # (caching it up front does not help, since brew resets sudo's cached credentials)
+    local shell="change_default_shell_to_zsh|Make zsh the default shell"
+    local dotfiles="link_dotfiles|Run install.py (dotfiles, git repos)"
     go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
     case "${DETECTED_OS}" in
         Darwin)
@@ -747,8 +757,10 @@ function plan_steps() {
                 listed+=" + Brewfile.cloud"
             fi
             STEPS=(
-                "install_brew_go_uv_for_darwin|${missing} Homebrew, Go and uv"
+                "install_brew_basics_for_darwin|${missing} Homebrew, Go, uv and zsh"
+                "${shell}"
                 "start_go_tools|${go_tools}"
+                "${dotfiles}"
                 "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
             )
             ;;
@@ -759,22 +771,22 @@ function plan_steps() {
             fi
             STEPS=(
                 "install_pkgs_for_ubuntu|${missing} ${apt}"
+                "${shell}"
                 "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
                 "install_go_for_ubuntu|Bootstrap Go"
                 "start_go_tools|${go_tools}"
+                "${dotfiles}"
                 "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
             if ((CLOUD == 1)); then
                 STEPS+=("${ubuntu_cloud[@]}")
             fi
+            # macOS gets its fonts from the Brewfile
+            STEPS+=("install_fonts|Run install.py (fonts)")
             ;;
     esac
-    STEPS+=(
-        "run_install_py|Run install.py (dotfiles, fonts, git repos)"
-        "wait_go_tools|Wait for the Go tools build"
-        "change_default_shell_to_zsh|Make zsh the default shell"
-    )
+    STEPS+=("wait_go_tools|Wait for the Go tools build")
 }
 
 function main() {
