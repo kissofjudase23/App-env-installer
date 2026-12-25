@@ -41,17 +41,17 @@ def home(tmp_path: Path) -> Path:
     return path
 
 
-# Outside Windows, pwsh keeps its module analysis cache under ~/.cache, i.e. under each test's
-# fresh HOME, and would rebuild it on every start; the pwsh runs of one xdist worker share this
-# one instead. Windows keeps it in %LOCALAPPDATA%, which the tests leave alone, so it is shared.
-MODULE_ANALYSIS_CACHE: Path | None = None
+LOCAL_APP_DATA = "AppData/Local"
+
+# pwsh keeps its module analysis cache under ~/.cache or in %LOCALAPPDATA%, i.e. under each test's
+# fresh home, and would rebuild it on every start; the pwsh runs of one xdist worker share this one
+MODULE_ANALYSIS_CACHE: Path
 
 
 @pytest.fixture(scope="session", autouse=True)
 def module_analysis_cache(tmp_path_factory):
     global MODULE_ANALYSIS_CACHE
-    if os.name != "nt":
-        MODULE_ANALYSIS_CACHE = tmp_path_factory.mktemp("pwsh") / "ModuleAnalysisCache"
+    MODULE_ANALYSIS_CACHE = tmp_path_factory.mktemp("pwsh") / "ModuleAnalysisCache"
 
 
 def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.CompletedProcess:
@@ -62,13 +62,14 @@ def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.
         **os.environ,
         "HOME": str(home),
         "USERPROFILE": str(home),
+        # install.ps1 looks for fonts there, and this machine may have some
+        "LOCALAPPDATA": str(home / LOCAL_APP_DATA),
         "PATH": path if path is not None else os.environ["PATH"],
         # pwsh would otherwise send telemetry when it starts; tests stay offline
         "POWERSHELL_TELEMETRY_OPTOUT": "1",
         "POWERSHELL_UPDATECHECK": "Off",
+        "PSModuleAnalysisCachePath": str(MODULE_ANALYSIS_CACHE),
     }
-    if MODULE_ANALYSIS_CACHE is not None:
-        env["PSModuleAnalysisCachePath"] = str(MODULE_ANALYSIS_CACHE)
     proxy_vars = ("USE_CORP_PROXY", "CORP_PROXY_URL", "CORP_NO_PROXY")
     for name in (*proxy_vars, "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
         env.pop(name, None)
@@ -598,9 +599,13 @@ $versions.Keys | Sort-Object | ForEach-Object {{ "$_ $($versions[$_])" }}
 
 def test_install_ps1_reads_installed_versions(home):
     (home / ".gitconfig").write_text("# Managed by App-env-installer; edit x instead\n")
+    font = home / LOCAL_APP_DATA / "Microsoft/Windows/Fonts/NerdFonts/Meslo"
+    font.mkdir(parents=True)
+    (font / ".release").write_text("v3.5.1\n")
     result = run_pwsh(VERSIONS_SCRIPT.format(install=INSTALL_PS1), home)
     assert result.stdout.splitlines() == [
         "dotfiles:all -",
+        "font:Meslo 3.5.1",
         "go:golang.org/x/tools/cmd/goimports 0.54.0",
         # winget cannot tell gcloud's version
         "winget:Google.CloudSDK -",
