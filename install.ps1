@@ -237,7 +237,9 @@ function Get-WingetVersion {
         foreach ($source in $export.Sources) {
             foreach ($package in $source.Packages) {
                 $version = $package.PSObject.Properties['Version']
-                $versions["winget:$($package.PackageIdentifier)"] = if ($version) { $version.Value } else { '' }
+                # winget says Unknown when the installer recorded no version, as gcloud's
+                $known = $version -and $version.Value -ne 'Unknown'
+                $versions["winget:$($package.PackageIdentifier)"] = if ($known) { $version.Value } else { '' }
             }
         }
     }

@@ -582,7 +582,7 @@ function winget {{
     $file = $args[[array]::IndexOf($args, '--output') + 1]
     Set-Content $file (@{{ Sources = @(@{{ Packages = @(
         @{{ PackageIdentifier = 'sharkdp.fd'; Version = '10.5.2' }},
-        @{{ PackageIdentifier = 'Google.CloudSDK' }},
+        @{{ PackageIdentifier = 'Google.CloudSDK'; Version = 'Unknown' }},
         @{{ PackageIdentifier = 'Some.Other'; Version = '1.0' }}) }}) }} | ConvertTo-Json -Depth 5)
     'some output'
 }}
