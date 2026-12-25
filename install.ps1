@@ -1,6 +1,6 @@
 # Bootstrap packages, Python, dotfiles and Go tools on Windows.
 # Runs on Windows PowerShell 5.1 (a fresh machine has no pwsh yet):
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud] [-List]
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List]
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
@@ -8,10 +8,14 @@ param(
     # Also install the cloud CLIs (packages\winget-cloud-packages.json)
     [Parameter(ParameterSetName = 'All')]
     [switch] $Cloud,
-    # Do only this part, on a machine that is already set up
+    # Leave these groups of packages\catalog.txt out, e.g. ai,fonts
+    [Parameter(ParameterSetName = 'All')]
+    [ValidatePattern('^\w')]
+    [string[]] $Skip,
+    # Install only these groups, e.g. go
     [Parameter(ParameterSetName = 'Only')]
-    [ValidateSet('Go', 'Cloud')]
-    [string] $Only,
+    [ValidatePattern('^\w')]
+    [string[]] $Only,
     # Only show the packages and what each is for
     [switch] $List,
     [switch] $Help
@@ -30,20 +34,23 @@ $GoToolBuild = $null
 
 function Show-Usage {
     @'
-Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud] [-List]
+Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
 
 Options:
-  -Upgrade  Upgrade the packages in packages\winget-packages.json, the Go tools
-            and the Nerd Fonts even when installed
-  -Cloud    Also install the cloud CLIs aws, az, gcloud and terraform
-            (packages\winget-cloud-packages.json); with -Upgrade, upgrade them too
-  -Only     Do only this part, on a machine that is already set up:
-            Go (Go and the Go tools) or Cloud (the cloud CLIs)
-  -List     Show the packages and what each is for, then exit without
-            installing anything; add -Cloud to include the cloud CLIs
-  -Help     Show this help and exit
+  -Upgrade      Also upgrade what is already installed (winget packages, Go
+                tools, Nerd Fonts); without it, only what is missing gets
+                installed. Details: docs\configuration.md#updating
+  -Cloud        Also install the cloud CLIs aws, az, gcloud and terraform;
+                pass it together with -Upgrade to upgrade them too
+  -Skip groups  Leave these groups out, e.g. -Skip ai,fonts
+  -Only groups  Install only these groups, e.g. -Only go or -Only git,search
+  -List         Show the packages of each group and what they are for, then
+                exit without installing anything
+  -Help         Show this help and exit
+
+-List shows the names of the groups in brackets.
 '@
 }
 
@@ -94,11 +101,20 @@ function Format-Duration {
     '{0}m{1}s' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds
 }
 
-# packages\catalog.txt without what Windows does not install, one hashtable per package
+# The groups of packages\catalog.txt, one hashtable each
+function Get-Group {
+    foreach ($line in Get-Content $CatalogFile) {
+        if ($line -match '^\[(\w+)\] ([^|]+?)\s*(\| optional)?$') {
+            @{ Id = $Matches[1]; Title = $Matches[2]; Optional = $Matches.ContainsKey(3) }
+        }
+    }
+}
+
+# Its packages without those that Windows does not install, one hashtable each
 function Get-Catalog {
     $group = ''
     foreach ($line in Get-Content $CatalogFile) {
-        if ($line -match '^\[(.+)\]$') { $group = $Matches[1] }
+        if ($line -match '^\[(\w+)\]') { $group = $Matches[1] }
         if ($line -match '^(#|\[|\s*$)') { continue }
         $name, $description, $sources = $line.Split('|').Trim()
         # The other sources belong to macOS or Ubuntu
@@ -107,17 +123,33 @@ function Get-Catalog {
     }
 }
 
-# The packages of $Catalog that are part of this run
-function Select-Package {
-    param([Parameter(Mandatory)] [hashtable[]] $Catalog, [switch] $Cloud, [string] $Only)
-    foreach ($package in $Catalog) {
-        $isCloud = $package.Group -eq 'Cloud CLIs'
-        $inRun = switch ($Only) {
-            'Go' { $package.Group -eq 'Go' }
-            'Cloud' { $isCloud }
-            default { $Cloud -or -not $isCloud }
+# The IDs of the $Groups in this run: those of -Only, or all but -Skip and the optional ones
+function Select-Group {
+    param([Parameter(Mandatory)] [hashtable[]] $Groups, [switch] $Cloud, [string[]] $Skip, [string[]] $Only)
+    # powershell -File passes a,b as one string
+    $skipped = @($Skip -split '[\s,]+' | Where-Object { $_ })
+    $chosen = @($Only -split '[\s,]+' | Where-Object { $_ })
+    foreach ($id in $skipped + $chosen) {
+        if ($Groups.Id -notcontains $id) { throw "Unknown group: $id (there are: $($Groups.Id -join ' '))" }
+    }
+    if ($skipped -contains 'core') { throw 'The core group cannot be skipped: the installers need it' }
+    foreach ($group in $Groups) {
+        $id = $group.Id
+        $inRun = if ($chosen) {
+            $chosen -contains $id
+        } else {
+            $skipped -notcontains $id -and (-not $group.Optional -or ($Cloud -and $id -eq 'cloud'))
         }
-        if ($inRun) { $package }
+        if ($inRun) { $id }
+    }
+}
+
+# What follows "$Kind:" in the sources of $Packages
+function Get-SourceName {
+    param([Parameter(Mandatory)] [hashtable[]] $Packages, [Parameter(Mandatory)] [string] $Kind)
+    foreach ($package in $Packages) {
+        $sourceKind, $name = $package.Source -split ':', 2
+        if ($sourceKind -eq $Kind) { $name }
     }
 }
 
@@ -196,17 +228,21 @@ function Format-Package {
 
 # Print $Packages by group, each with its installed version and what it is for
 function Show-Package {
-    param([Parameter(Mandatory)] [hashtable[]] $Packages, [Parameter(Mandatory)] [hashtable] $Versions)
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Packages,
+        [Parameter(Mandatory)] [hashtable] $Versions,
+        [Parameter(Mandatory)] [hashtable[]] $Groups
+    )
     Write-Host '    Packages (+ is not installed yet):'
-    $group = ''
-    foreach ($package in $Packages) {
-        if ($package.Group -ne $group) {
-            $group = $package.Group
-            Write-Host "      $group"
+    foreach ($group in $Groups) {
+        $members = @($Packages | Where-Object { $_.Group -eq $group.Id })
+        if ($members.Count -eq 0) { continue }
+        Write-Host "      $($group.Title) [$($group.Id)]"
+        foreach ($package in $members) {
+            $version = $Versions[$package.Source]
+            $text = ' {0,-24}  {1}' -f (Format-Package $package $version), $package.Description
+            if ($version) { Write-Host "       $text" } else { Write-Marked '      +' -Color Green -Text $text }
         }
-        $version = $Versions[$package.Source]
-        $text = ' {0,-24}  {1}' -f (Format-Package $package $version), $package.Description
-        if ($version) { Write-Host "       $text" } else { Write-Marked '      +' -Color Green -Text $text }
     }
 }
 
@@ -266,8 +302,8 @@ function Show-StepSummary {
     }
 }
 
-# Print the plan, run each @{ Title; Action } under a "==> [i/N] Title" heading and print how long
-# it took, then the summary
+# Print the plan, run the Action of each @{ Title; Action } with that step as its argument, under a
+# "==> [i/N] Title" heading, and print how long it took, then the summary
 function Invoke-Step {
     param([Parameter(Mandatory)] [hashtable[]] $Steps)
     Write-Host '    Steps:'
@@ -281,7 +317,7 @@ function Invoke-Step {
         Write-Heading "==> $current"
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
         try {
-            & $Steps[$i].Action
+            & $Steps[$i].Action $Steps[$i]
         } catch {
             Write-Host "Error: step $current failed" -ForegroundColor Red
             Show-StepSummary $Steps ($elapsed + $stepTimer.Elapsed) -Failed
@@ -330,57 +366,42 @@ function Get-WingetUpgradeSkip {
     $skip
 }
 
-# winget import of the packages in $File whose ID is in $Ids; imports nothing when $Ids is empty
+# One winget import of the packages $Ids from both lists in packages\; nothing when $Ids is empty
 function Invoke-WingetImport {
-    param(
-        [Parameter(Mandatory)] [string] $File,
-        [string[]] $Ids = @(),
-        [switch] $NoUpgrade
-    )
+    param([string[]] $Ids = @(), [switch] $NoUpgrade)
     if ($Ids.Count -eq 0) { return }
     $importArgs = @('--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
     if ($NoUpgrade) { $importArgs += '--no-upgrade' }
 
-    $config = Get-Content $File -Raw | ConvertFrom-Json
-    $count = 0
-    $total = 0
-    foreach ($source in $config.Sources) {
-        $total += @($source.Packages).Count
-        $source.Packages = @($source.Packages | Where-Object { $Ids -contains $_.PackageIdentifier })
-        $count += $source.Packages.Count
-    }
-    if ($count -eq $total) {
-        Invoke-Native winget (@('import', '--import-file', $File) + $importArgs)
-        return
-    }
-    $subset = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-$PID-$(Split-Path $File -Leaf)"
+    # winget is the only source of either list
+    $list = Get-Content $PackagesFile -Raw | ConvertFrom-Json
+    $cloudList = Get-Content $CloudPackagesFile -Raw | ConvertFrom-Json
+    $list.Sources[0].Packages = @(
+        $list.Sources[0].Packages + $cloudList.Sources[0].Packages |
+            Where-Object { $Ids -contains $_.PackageIdentifier }
+    )
+    $file = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-import-$PID.json"
     # WriteAllText: UTF-8 without the BOM that 5.1's Set-Content -Encoding UTF8 adds
-    [IO.File]::WriteAllText($subset, ($config | ConvertTo-Json -Depth 5))
+    [IO.File]::WriteAllText($file, ($list | ConvertTo-Json -Depth 5))
     try {
-        Invoke-Native winget (@('import', '--import-file', $subset) + $importArgs)
+        Invoke-Native winget (@('import', '--import-file', $file) + $importArgs)
     } finally {
-        Remove-Item $subset -ErrorAction SilentlyContinue
+        Remove-Item $file -ErrorAction SilentlyContinue
     }
 }
 
-# winget import of the packages in $File: all of them, only the -Only IDs, or all but the -Except IDs
+# Install the winget packages $Ids; -Upgrade also upgrades them
 function Install-WingetPackage {
-    param([string] $File = $PackagesFile, [switch] $Upgrade, [string[]] $Only = @(), [string[]] $Except = @())
-    $ids = @(foreach ($source in (Get-Content $File -Raw | ConvertFrom-Json).Sources) {
-            foreach ($package in $source.Packages) { $package.PackageIdentifier }
-        })
-    if ($Only.Count -gt 0) { $ids = @($ids | Where-Object { $Only -contains $_ }) }
-    $ids = @($ids | Where-Object { $Except -notcontains $_ })
+    param([Parameter(Mandatory)] [string[]] $Ids, [switch] $Upgrade)
     # import exits non-zero if any package fails
     if (-not $Upgrade) {
-        Invoke-WingetImport $File -Ids $ids -NoUpgrade
+        Invoke-WingetImport $Ids -NoUpgrade
         return
     }
-    # Only these packages, so -Cloud does not repeat the skip messages for the main list
-    $skip = @(Get-WingetUpgradeSkip -Ids $ids)
     # One pass each: the skipped packages are only installed when missing, the rest also upgraded
-    Invoke-WingetImport $File -Ids @($ids | Where-Object { $skip -contains $_ }) -NoUpgrade
-    Invoke-WingetImport $File -Ids @($ids | Where-Object { $skip -notcontains $_ })
+    $skip = @(Get-WingetUpgradeSkip -Ids $Ids)
+    Invoke-WingetImport $skip -NoUpgrade
+    Invoke-WingetImport @($Ids | Where-Object { $skip -notcontains $_ })
 }
 
 # Upgrade gcloud with its own updater, which cannot replace the Python it runs on, so it gets Google's
@@ -426,21 +447,25 @@ function Sync-SessionPath {
 # PSScriptAnalyzer backs `make pslint`; PSFzf adds fzf key bindings in profile.ps1.
 # Runs in pwsh, whose bundled PSResourceGet (7.4+) needs no NuGet provider prompt.
 function Install-PwshModule {
-    $script = "foreach (`$m in 'PSScriptAnalyzer', 'PSFzf') { " +
+    param([Parameter(Mandatory)] [string[]] $Names)
+    $script = "foreach (`$m in '$($Names -join "', '")') { " +
         "if (-not (Get-Module -ListAvailable `$m)) { " +
         "Install-PSResource `$m -Scope CurrentUser -TrustRepository -Quiet } }"
     Invoke-Native pwsh @('-NoProfile', '-NonInteractive', '-Command', $script)
 }
 
-# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
-# while later steps install packages; Wait-GoTool prints its output
-function Install-GoTool {
-    param([switch] $Upgrade)
+function Install-Python {
     # No version argument: uv reads it from .python-version; --default adds python to ~/.local/bin
     Invoke-Native uv @('python', 'install', '--default')
     # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     Invoke-Native uv @('sync', '--locked', '--no-dev', '--inexact')
+}
+
+# Build the Go tools (install.py -t) in the background, so the compile runs while later steps install
+# packages; Wait-GoTool prints its output
+function Install-GoTool {
+    param([switch] $Upgrade)
     $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-t', '-y')
     if ($Upgrade) { $installArgs += '--upgrade' }
     $log = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-go-tools-$PID"
@@ -475,93 +500,113 @@ function Wait-GoTool {
     }
 }
 
-# Every step goes in this list, so the plan printed up front matches what runs.
-# Actions read $Upgrade from Main, whose scope Invoke-Step runs them in.
+# Every step goes in this list, so the plan printed up front matches what runs; those that have
+# nothing to do for $Groups and their $Packages stay out. The actions get their step, and read
+# $Upgrade from Main, whose scope Invoke-Step runs them in.
 function Get-InstallStep {
-    param([switch] $Upgrade, [switch] $Cloud, [string] $Only)
+    param(
+        [Parameter(Mandatory)] [string[]] $Groups,
+        [Parameter(Mandatory)] [hashtable[]] $Packages,
+        [switch] $Upgrade
+    )
     $verb = 'Install missing'
     if ($Upgrade) { $verb = 'Install and upgrade' }
-    $cloudSteps = @(@{
-            Title = "$verb cloud CLIs (packages\winget-cloud-packages.json)"
-            Action = { Install-WingetPackage -File $CloudPackagesFile -Upgrade:$Upgrade }
-        })
-    if ($Upgrade) {
-        $cloudSteps += @{
-            Title = 'Upgrade gcloud with its own updater (gcloud components update)'
-            Action = { Sync-SessionPath; Invoke-GcloudUpdate }
+    $first = @($Packages | Where-Object { $GoToolchainIds -contains ($_.Source -replace '^winget:') })
+    $others = @(Get-SourceName $Packages winget | Where-Object { $GoToolchainIds -notcontains $_ })
+    $modules = @(Get-SourceName $Packages pwsh)
+    $import = { param($Step) Install-WingetPackage $Step.Ids -Upgrade:$Upgrade; Sync-SessionPath }
+
+    $steps = @()
+    if ($first) {
+        $steps += @{
+            Title = "$verb $($first.Name -join ', ') (winget)"
+            Ids = @(Get-SourceName $first winget)
+            Action = $import
         }
     }
-    if ($Only -eq 'Cloud') { return $cloudSteps }
-    if ($Only -eq 'Go') {
-        # No other step to run meanwhile, so the Go tools build in the foreground
-        return @(
-            @{
-                Title = "$verb Go (packages\winget-packages.json)"
-                Action = { Install-WingetPackage -Only 'GoLang.Go' -Upgrade:$Upgrade; Sync-SessionPath }
-            },
-            @{
-                Title = "$verb Go tools (install.py -t)"
-                Action = { Invoke-InstallPy -Actions '-t' -Upgrade:$Upgrade }
-            }
-        )
+    # The steps that run install.py need it too
+    if ('core', 'shell', 'go', 'fonts' | Where-Object { $Groups -contains $_ }) {
+        $steps += @{ Title = 'Set up Python'; Action = { Install-Python } }
     }
 
-    # Steps from Install-GoTool to Wait-GoTool run while the Go tools compile
-    $steps = @(
-        @{
-            Title = "$verb Go and uv (packages\winget-packages.json)"
-            Action = { Install-WingetPackage -Only $GoToolchainIds -Upgrade:$Upgrade; Sync-SessionPath }
-        },
-        @{
-            Title = 'Set up Python, then start building the Go tools in the background (install.py -t)'
-            Action = { Install-GoTool -Upgrade:$Upgrade }
-        },
-        # Before the packages, so a package that fails does not leave the machine without its dotfiles
-        @{
-            Title = 'Run install.py (dotfiles)'
-            # No -Upgrade: install.py warns that it does nothing for dotfiles
-            Action = { Invoke-InstallPy -Actions '-d' }
-        },
-        @{
-            Title = "$verb the other winget packages (packages\winget-packages.json)"
-            Action = { Install-WingetPackage -Except $GoToolchainIds -Upgrade:$Upgrade }
+    # These run while the Go tools compile
+    $meanwhile = @()
+    if ($Groups -contains 'shell') {
+        # Before the packages, so a package that fails does not leave the machine without its dotfiles.
+        # No -Upgrade: install.py warns that it does nothing for dotfiles
+        $meanwhile += @{ Title = 'Run install.py (dotfiles)'; Action = { Invoke-InstallPy -Actions '-d' } }
+    }
+    if ($others) {
+        $meanwhile += @{ Title = "$verb winget packages"; Ids = $others; Action = $import }
+    }
+    if ($Upgrade -and $Groups -contains 'cloud') {
+        $meanwhile += @{
+            Title = 'Upgrade gcloud with its own updater (gcloud components update)'
+            Action = { Invoke-GcloudUpdate }
         }
+    }
+    if ($modules) {
+        $meanwhile += @{
+            Title = "Install PowerShell modules ($($modules -join ', '))"
+            Modules = $modules
+            Action = { param($Step) Install-PwshModule $Step.Modules }
+        }
+    }
+    # After the packages: git repos need the Git that winget installs
+    $extras = @(
+        if ($Groups -contains 'fonts') { @{ Name = 'fonts'; Flag = '-f' } }
+        if ($Groups -contains 'shell') { @{ Name = 'git repos'; Flag = '-g' } }
     )
-    if ($Cloud) { $steps += $cloudSteps }
-    $steps += @(
-        @{ Title = 'Reload PATH from the registry'; Action = { Sync-SessionPath } },
-        @{ Title = 'Install PowerShell modules (PSScriptAnalyzer, PSFzf)'; Action = { Install-PwshModule } },
-        # git repos need the Git that winget just installed
-        @{
-            Title = 'Run install.py (fonts, git repos)'
-            Action = { Invoke-InstallPy -Actions '-f', '-g' -Upgrade:$Upgrade }
-        },
-        @{ Title = 'Wait for the Go tools build'; Action = { Wait-GoTool } }
-    )
-    $steps
+    if ($extras) {
+        $meanwhile += @{
+            Title = "Run install.py ($($extras.Name -join ', '))"
+            Flags = @($extras.Flag)
+            Action = { param($Step) Invoke-InstallPy -Actions $Step.Flags -Upgrade:$Upgrade }
+        }
+    }
+
+    if ($Groups -notcontains 'go') { return $steps + $meanwhile }
+    if ($meanwhile.Count -eq 0) {
+        return $steps + @{
+            Title = "$verb Go tools (install.py -t)"
+            Action = { Invoke-InstallPy -Actions '-t' -Upgrade:$Upgrade }
+        }
+    }
+    $steps + @{
+        Title = 'Start building the Go tools in the background (install.py -t)'
+        Action = { Install-GoTool -Upgrade:$Upgrade }
+    } + $meanwhile + @{ Title = 'Wait for the Go tools build'; Action = { Wait-GoTool } }
 }
 
 function Main {
-    param([switch] $Upgrade, [switch] $Cloud, [string] $Only, [switch] $List, [switch] $Help)
+    param([switch] $Upgrade, [switch] $Cloud, [string[]] $Skip, [string[]] $Only, [switch] $List, [switch] $Help)
     if ($Help) {
         Show-Usage
         return
     }
-    $packages = @(Select-Package (Get-Catalog) -Cloud:$Cloud -Only $Only)
-    if ($List) {
-        Write-Heading '==> App-env-installer: what gets installed on Windows'
-        Show-Package $packages (Get-InstalledVersion $packages)
-        return
-    }
-    Assert-Windows
+    $groups = @(Get-Group)
+    $run = @(Select-Group $groups -Cloud:$Cloud -Skip $Skip -Only $Only)
+    if (-not $List) { Assert-Windows }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $mode = 'install'
     if ($Upgrade) { $mode = 'upgrade' }
-    if ($Only) { $mode += " only $($Only.ToLower())" }
-    $steps = Get-InstallStep -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only
-    Write-Heading "==> App-env-installer: $mode on Windows"
-    $before = Get-InstalledVersion $packages
-    Show-Package $packages $before
+    if ($Only) { $mode += " only $($run -join ', ')" }
+    $title = "$mode on Windows"
+    if ($List) { $title = 'what gets installed on Windows' }
+    Write-Heading "==> App-env-installer: $title"
+
+    $catalog = @(Get-Catalog)
+    $before = Get-InstalledVersion $catalog
+    # The other groups need the core one, so -Only adds what is missing of it
+    $packages = @($catalog | Where-Object {
+            $run -contains $_.Group -or ($_.Group -eq 'core' -and -not $before[$_.Source])
+        })
+    Show-Package $packages $before -Groups $groups
+    $leftOut = @($groups.Id | Where-Object { $run -notcontains $_ })
+    if ($leftOut -and -not $Only) { Write-Host "    Not in this run: $($leftOut -join ' ')" }
+    if ($List) { return }
+
+    $steps = @(Get-InstallStep $run $packages -Upgrade:$Upgrade)
     Push-Location $PSScriptRoot
     try {
         Invoke-Step $steps
@@ -574,21 +619,21 @@ function Main {
         }
         Pop-Location
     }
-    Show-Change $packages -Before $before -After (Get-InstalledVersion $packages)
+    Show-Change $catalog -Before $before -After (Get-InstalledVersion $catalog)
     Write-Host ''
     Write-Heading "==> Done in $(Format-Duration $timer.Elapsed) ($mode)."
     if (-not $Upgrade) {
         Write-Host "    Installed packages were kept as they are; 'make upgrade' also updates them."
     }
-    if ($Only) { return }
-    Write-Host @'
-    Open Windows Terminal and set:
-      Settings > Startup > Default profile: PowerShell (7)
-      Settings > Profiles > Defaults > Appearance > Font face: MesloLGS Nerd Font
-'@
+    if ($run -notcontains 'shell') { return }
+    Write-Host '    Open Windows Terminal and set:'
+    Write-Host '      Settings > Startup > Default profile: PowerShell (7)'
+    if ($run -contains 'fonts') {
+        Write-Host '      Settings > Profiles > Defaults > Appearance > Font face: MesloLGS Nerd Font'
+    }
 }
 
 # Dot-sourcing only defines the functions (tests/test_powershell.py)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only -List:$List -Help:$Help
+    Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -Help:$Help
 }

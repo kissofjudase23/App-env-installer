@@ -14,12 +14,13 @@ required.
 ```bash
 git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
-bash install.sh   # or: make install
-bash install.sh --list   # only show the packages and what each is for
+bash install.sh                     # or: make install
+bash install.sh --list              # only show the packages and what each is for
+bash install.sh --skip ai,fonts     # leave out groups of packages
 bash install.sh --help
 ```
 
-Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
 1. Add the gh apt repo, install [apt-packages.txt](../packages/apt-packages.txt) and `uv` into `~/.local/bin` (without letting its installer edit your shell rc files), add `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), link `fdfind`/`batcat` as `fd`/`bat`, and install the latest stable Go from [go.dev](https://go.dev/dl/) into `/usr/local/go` if `go` is missing or older than 1.21.

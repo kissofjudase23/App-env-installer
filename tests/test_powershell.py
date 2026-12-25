@@ -87,6 +87,11 @@ def run_pwsh(script: str, home: Path, *, path: str | None = None) -> subprocess.
     return result
 
 
+# What follows "$kind:" in packages/catalog.txt, in its order
+def catalog_ids(kind: str) -> list[str]:
+    return re.findall(rf"\b{kind}:(\S+)", (ROOT / "packages/catalog.txt").read_text())
+
+
 # The elements of a PowerShell array literal: 'a', 'b'
 def ps_list(names: list[str]) -> str:
     return ", ".join(f"'{name}'" for name in names)
@@ -310,17 +315,25 @@ def test_install_ps1_help_prints_usage_only(home):
     assert "==>" not in result.stdout
 
 
-def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
-    """The groups in the output of Show-Package, and whether each "name version" is installed."""
-    items = {}
-    groups = []
+DEFAULT_GROUPS = "core shell search data git editor go ai system fonts"
+
+
+def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
+    """What Main -List printed: the groups, whether each "name version" is installed, and the groups
+    that are not in this run."""
+    heading, packages, *lines = output.splitlines()
+    assert heading == "==> App-env-installer: what gets installed on Windows"
+    assert packages == "    Packages (+ is not installed yet):"
+    left_out = "    Not in this run: "
+    rest = lines.pop().removeprefix(left_out) if lines[-1].startswith(left_out) else ""
+    groups, items = [], {}
     for line in lines:
+        # nothing but groups and items is in between
         if item := re.fullmatch(r" {6}([ +]) (\S.*?) {2,}\S.*", line):
             items[item[2]] = item[1] == " "
         else:
-            groups.append(line.strip())
-            assert line.startswith(" " * 6)
-    return groups, items
+            groups.append(re.fullmatch(r" {6}\S.* \[(\w+)\]", line)[1])
+    return groups, items, rest
 
 
 @pytest.mark.parametrize(
@@ -334,28 +347,76 @@ def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
 def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hidden):
     # No PATH, so no winget and no go: the list still works, with nothing marked as installed
     result = run_pwsh(f". '{INSTALL_PS1}'; Main -List {flags} 6>&1", home, path="")
-    heading, packages, *lines = result.stdout.splitlines()
-    assert heading == "==> App-env-installer: what gets installed on Windows", result.stderr
-    assert packages == "    Packages (+ is not installed yet):"
-    # nothing but groups and items follows
-    groups, items = read_list(lines)
+    groups, items, left_out = read_list(result.stdout)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
-    assert ("Cloud CLIs" in groups) is (flags == "-Cloud")
-    assert "      + fd                        Find files by name (replaces find)" in lines
+    cloud = flags == "-Cloud"
+    assert " ".join(groups) == DEFAULT_GROUPS + (" cloud" if cloud else "")
+    assert left_out == ("" if cloud else "cloud")
+    line = "      + fd                        Find files by name (replaces find)"
+    assert line in result.stdout.splitlines()
     assert not any(items.values())
 
 
+# Everything counts as installed but $missing; $run and $packages are as Main sets them
+SELECT = """
+. '{install}'
+$missing = @({missing})
+function Get-InstalledVersion($Catalog) {{
+    $versions = @{{}}
+    foreach ($package in $Catalog) {{
+        if ($missing -notcontains $package.Name) {{ $versions[$package.Source] = '1.0' }}
+    }}
+    $versions
+}}
+"""
+
+
 @pytest.mark.parametrize(
-    ("only", "items"),
+    ("flags", "groups"),
     [
-        ("Go", ["go", "gopls", "goimports", "dlv"]),
-        ("Cloud", ["aws", "az", "gcloud", "terraform"]),
+        ("-Skip ai,fonts", "core shell search data git editor go system"),
+        # powershell -File passes a list as one string
+        ("-Skip 'ai,fonts'", "core shell search data git editor go system"),
+        ("-Skip cloud -Cloud", DEFAULT_GROUPS),
+        ("-Only Go", "go"),
+        # in the order of the catalog
+        ("-Only 'cloud, git'", "git cloud"),
     ],
 )
-def test_install_ps1_list_only_shows_that_part(home, only, items):
-    result = run_pwsh(f". '{INSTALL_PS1}'; Main -List -Only {only} 6>&1", home, path="")
-    assert list(read_list(result.stdout.splitlines()[2:])[1]) == items, result.stderr
+def test_install_ps1_selects_groups(home, flags, groups):
+    script = SELECT.format(install=INSTALL_PS1, missing="") + f"Main -List {flags} 6>&1"
+    result = run_pwsh(script, home)
+    shown, items, left_out = read_list(result.stdout)
+    assert " ".join(shown) == groups, result.stderr
+    assert all(items.values())
+    everything = f"{DEFAULT_GROUPS} cloud".split()
+    rest = [group for group in everything if group not in shown]
+    assert left_out == ("" if "-Only" in flags else " ".join(rest))
+
+
+def test_install_ps1_only_adds_what_is_missing_of_the_core_group(home):
+    script = SELECT.format(install=INSTALL_PS1, missing="'uv', 'fd'") + "Main -List -Only data 6>&1"
+    result = run_pwsh(script, home)
+    assert read_list(result.stdout) == (["core", "data"], {"uv": False, "yq 1.0": True}, ""), (
+        result.stderr
+    )
+
+
+@pytest.mark.parametrize(
+    ("flags", "error"),
+    [
+        ("-Only go,python", "Unknown group: python (there are: core shell "),
+        ("-Skip nothing", "Unknown group: nothing (there are: core shell "),
+        ("-Skip ai,core", "The core group cannot be skipped"),
+    ],
+    ids=["only-unknown", "skip-unknown", "skip-core"],
+)
+def test_install_ps1_rejects_bad_groups(home, flags, error):
+    script = f". '{INSTALL_PS1}'; try {{ Main {flags} 6>&1 }} catch {{ \"error: $_\" }}"
+    result = run_pwsh(script, home, path="")
+    # before it prints or does anything
+    assert result.stdout.startswith(f"error: {error}"), result.stderr
 
 
 # winget writes the export file as it does on Windows; go knows only the GOPATH of the temp home
@@ -459,7 +520,8 @@ def test_install_ps1_shows_the_packages_before_the_steps(home, flags, mode):
         "    Packages (+ is not installed yet):",
     ], result.stderr
     steps = lines.index("steps: 8")
-    assert lines.index("      Fonts") < steps
+    assert lines.index("      Fonts [fonts]") < steps
+    assert lines[steps - 1] == "    Not in this run: cloud"
     assert lines[steps + 1 : steps + 4] == ["", "    Installed (1):", "      fd 10.5.2"]
 
 
@@ -471,6 +533,17 @@ def test_install_ps1_refuses_to_run_outside_windows(home):
     assert "install.ps1 supports Windows only" in result.stderr
 
 
+def winget_ids(name: str) -> list[str]:
+    sources = json.loads((ROOT / "packages" / name).read_text())["Sources"]
+    # Invoke-WingetImport puts the packages of both lists into the first source of the one
+    assert [source["SourceDetails"]["Name"] for source in sources] == ["winget"]
+    return [package["PackageIdentifier"] for package in sources[0]["Packages"]]
+
+
+PACKAGE_IDS = winget_ids("winget-packages.json")
+CLOUD_IDS = winget_ids("winget-cloud-packages.json")
+TOOLCHAIN_IDS = ["astral-sh.uv", "GoLang.Go"]
+
 # Invoke-Native is replaced by a recorder that prints each winget import and its package IDs;
 # Get-WingetUpgradeSkip is pinned (from the IDs it is given), so running processes do not matter
 WINGET_SCRIPT = """
@@ -481,96 +554,48 @@ function Get-WingetUpgradeSkip($Ids) {{
 }}
 function Invoke-Native($Command, $Arguments) {{
     $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
-    $ids = @((Get-Content $file -Raw | ConvertFrom-Json).Sources.Packages.PackageIdentifier)
-    $pwsh = $ids -contains 'Microsoft.PowerShell'
-    $copilot = $ids -contains 'GitHub.Copilot'
-    Write-Output "$($Arguments -contains '--no-upgrade') $pwsh $copilot $($ids.Count)"
+    $import = Get-Content $file -Raw | ConvertFrom-Json
+    $name = (Split-Path $file -Leaf) -replace $PID, 'PID'
+    $noUpgrade = $Arguments -contains '--no-upgrade'
+    Write-Output "$name $($import.Sources.SourceDetails.Name) $noUpgrade"
+    Write-Output ($import.Sources.Packages.PackageIdentifier -join ' ')
 }}
-Install-WingetPackage {flag} 6> $null
+Install-WingetPackage {ids} {flag} 6> $null
 """
 
 
 @pytest.mark.parametrize(
-    ("flag", "expected"),
-    [("", ["True True True"]), ("-Upgrade", ["True True True", "False False False"])],
-    ids=["install", "upgrade"],
-)
-def test_install_ps1_upgrade_only_installs_skipped_packages(home, flag, expected):
-    # With -Upgrade, one import installs the skipped packages if missing, one upgrades the rest
-    packages = INSTALL_PS1.parent / "packages" / "winget-packages.json"
-    total = packages.read_text().count("PackageIdentifier")
-    result = run_pwsh(WINGET_SCRIPT.format(install=INSTALL_PS1, flag=flag), home)
-    counts = [total] if flag == "" else [2, total - 2]
-    assert result.stdout.splitlines() == [
-        f"{line} {count}" for line, count in zip(expected, counts, strict=True)
-    ], result.stderr
-
-
-PACKAGE_IDS = [
-    package["PackageIdentifier"]
-    for source in json.loads((ROOT / "packages/winget-packages.json").read_text())["Sources"]
-    for package in source["Packages"]
-]
-TOOLCHAIN_IDS = ["GoLang.Go", "astral-sh.uv"]
-
-
-def test_install_ps1_toolchain_ids_are_winget_packages():
-    # Go and uv install first; an ID missing from the list would silently install nothing
-    text = INSTALL_PS1.read_text()
-    assert "$GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')" in text
-    assert set(TOOLCHAIN_IDS) <= set(PACKAGE_IDS)
-
-
-@pytest.mark.parametrize(
-    ("flag", "expected"),
+    ("ids", "flag", "imports"),
     [
-        # neither is skipped: one import each way, with only the two of them
-        ("-Only $GoToolchainIds", ["True False False 2"]),
-        ("-Only $GoToolchainIds -Upgrade", ["False False False 2"]),
-        # the rest: the skipped packages still get their own no-upgrade import
-        ("-Except $GoToolchainIds", [f"True True True {len(PACKAGE_IDS) - 2}"]),
+        (TOOLCHAIN_IDS, "", [(True, TOOLCHAIN_IDS)]),
+        (TOOLCHAIN_IDS, "-Upgrade", [(False, TOOLCHAIN_IDS)]),
+        # one import for both lists
+        (["Git.Git", "Amazon.AWSCLI"], "", [(True, ["Git.Git", "Amazon.AWSCLI"])]),
+        # with -Upgrade, one import installs the skipped packages if missing, one upgrades the rest
         (
-            "-Except $GoToolchainIds -Upgrade",
-            ["True True True 2", f"False False False {len(PACKAGE_IDS) - 4}"],
+            ["Git.Git", "Microsoft.PowerShell", "GitHub.Copilot", "Google.CloudSDK"],
+            "-Upgrade",
+            [
+                (True, ["Microsoft.PowerShell", "GitHub.Copilot", "Google.CloudSDK"]),
+                (False, ["Git.Git"]),
+            ],
         ),
+        (["Google.CloudSDK"], "-Upgrade", [(True, ["Google.CloudSDK"])]),
     ],
-    ids=["only", "only-upgrade", "except", "except-upgrade"],
+    ids=["install", "upgrade", "cloud", "upgrade-skipped", "upgrade-only-skipped"],
 )
-def test_install_ps1_imports_toolchain_apart_from_the_rest(home, flag, expected):
-    result = run_pwsh(WINGET_SCRIPT.format(install=INSTALL_PS1, flag=flag), home)
-    assert result.stdout.splitlines() == expected, result.stderr
-
-
-def test_install_ps1_imports_cloud_packages_from_their_own_file(home):
-    # gcloud is only installed if missing (Invoke-GcloudUpdate upgrades it), the rest also upgraded
-    packages = INSTALL_PS1.parent / "packages" / "winget-cloud-packages.json"
-    total = packages.read_text().count("PackageIdentifier")
-    script = WINGET_SCRIPT.format(install=INSTALL_PS1, flag="-File $CloudPackagesFile -Upgrade")
+def test_install_ps1_imports_the_given_packages(home, ids, flag, imports):
+    script = WINGET_SCRIPT.format(install=INSTALL_PS1, ids=f"@({ps_list(ids)})", flag=flag)
     result = run_pwsh(script, home)
+    # The PID keeps two runs at once (tests in parallel sessions, or beside an install) apart
     assert result.stdout.splitlines() == [
-        "True False False 1",
-        f"False False False {total - 1}",
+        line
+        for no_upgrade, imported in imports
+        for line in (
+            f"app-env-installer-import-PID.json winget {no_upgrade}",
+            " ".join(imported),
+        )
     ], result.stderr
-
-
-SUBSET_NAME_SCRIPT = """
-. '{install}'
-function Invoke-Native($Command, $Arguments) {{
-    $file = $Arguments[[array]::IndexOf($Arguments, '--import-file') + 1]
-    Write-Output (Split-Path $file -Leaf)
-    Write-Output "$PID"
-}}
-Install-WingetPackage -Only $GoToolchainIds 6> $null
-"""
-
-
-def test_install_ps1_names_the_winget_subset_file_per_process(home):
-    # Two runs at once (tests in parallel sessions, or a test beside an install) must not share it
-    result = run_pwsh(SUBSET_NAME_SCRIPT.format(install=INSTALL_PS1), home)
-    lines = result.stdout.split()
-    assert len(lines) == 2, result.stderr
-    name, pid = lines
-    assert name == f"app-env-installer-{pid}-winget-packages.json"
 
 
 # Get-Process is replaced by a stub that finds only the listed processes
@@ -623,117 +648,133 @@ def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, runnin
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
-        ("-Upgrade -Only Go", "Go"),
-        ("-Only Python", "ParameterArgumentValidationError,install.ps1"),
-        ("-Cloud -Only Go", "AmbiguousParameterSet,install.ps1"),
+        ("-Upgrade -Only go,git", "go git"),
+        ("-Only ','", "ParameterArgumentValidationError,install.ps1"),
+        ("-Cloud -Only go", "AmbiguousParameterSet,install.ps1"),
+        ("-Skip ai -Only go", "AmbiguousParameterSet,install.ps1"),
     ],
-    ids=["valid", "unknown-part", "with-cloud"],
+    ids=["valid", "only-a-comma", "with-cloud", "with-skip"],
 )
-def test_install_ps1_only_takes_one_known_part(home, flags, expected):
+def test_install_ps1_only_goes_with_neither_cloud_nor_skip(home, flags, expected):
     # Dot-sourcing binds the arguments but never runs Main
-    script = f"try {{ . '{INSTALL_PS1}' {flags}; $Only }} catch {{ $_.FullyQualifiedErrorId }}"
+    script = f"try {{ . '{INSTALL_PS1}' {flags}; \"$Only\" }} catch {{ $_.FullyQualifiedErrorId }}"
     result = run_pwsh(script, home, path="")
     assert result.stdout.splitlines() == [expected], result.stderr
 
 
-GCLOUD_STEP = "Upgrade gcloud with its own updater (gcloud components update)"
-
-# Actions read $Upgrade from the caller's scope (Main), like Invoke-Step runs them; {run} selects
-# the steps to run by title
-INSTALL_STEP_SCRIPT = """
-. '{install}'
-function Install-WingetPackage {{
-    param([string] $File = $PackagesFile, [switch] $Upgrade, [string[]] $Only, [string[]] $Except)
-    $name = Split-Path $File -Leaf
-    Write-Output "import $name $Upgrade only=$($Only -join ',') except=$($Except -join ',')"
+# Invoke-Step runs the steps in Main's scope, with $Upgrade; these print the titles and what they do
+INSTALL_STEP_SCRIPT = (
+    SELECT
+    + """
+function Assert-Windows {{ }}
+function Install-WingetPackage($Ids, [switch] $Upgrade) {{ Write-Host "winget $Ids $Upgrade" }}
+function Invoke-Native($Command, $Arguments) {{ Write-Host "$Command $Arguments" }}
+function Sync-SessionPath {{ Write-Host 'sync PATH' }}
+function Invoke-GcloudUpdate {{ Write-Host 'update gcloud' }}
+function Install-GoTool([switch] $Upgrade) {{ Write-Host "build $Upgrade" }}
+function Wait-GoTool {{ Write-Host 'wait' }}
+function Show-Package {{ }}
+function Show-Change {{ }}
+function Invoke-Step($Steps) {{
+    foreach ($step in $Steps) {{ Write-Host "* $($step.Title)"; & $step.Action $step }}
 }}
-function Invoke-Native($Command, $Arguments) {{ Write-Output "$Command $Arguments" }}
-function Sync-SessionPath {{ }}
-function Invoke-GcloudUpdate {{ Write-Output 'update gcloud' }}
-$Upgrade = {upgrade}
-$steps = @(Get-InstallStep {flags})
-$steps.Title
-foreach ($step in $steps | Where-Object Title -Like '{run}') {{ & $step.Action }}
+Main {flags} 6>&1
 """
-
-
-@pytest.mark.parametrize(
-    ("flags", "upgrade", "cloud"),
-    [("", False, False), ("-Cloud", False, True), ("-Upgrade -Cloud", True, True)],
-    ids=["install", "cloud", "upgrade-cloud"],
 )
-def test_install_ps1_steps_build_go_tools_while_packages_install(home, flags, upgrade, cloud):
-    script = INSTALL_STEP_SCRIPT.format(
-        install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false", run="*winget*"
-    )
-    result = run_pwsh(script, home)
-    verb = "Install and upgrade" if upgrade else "Install missing"
-    toolchain = ",".join(TOOLCHAIN_IDS)
-    titles = [
-        f"{verb} Go and uv (packages\\winget-packages.json)",
-        "Set up Python, then start building the Go tools in the background (install.py -t)",
-        "Run install.py (dotfiles)",
-        f"{verb} the other winget packages (packages\\winget-packages.json)",
-    ]
-    imports = [
-        f"import winget-packages.json {upgrade} only={toolchain} except=",
-        f"import winget-packages.json {upgrade} only= except={toolchain}",
-    ]
-    if cloud:
-        titles.append(f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)")
-        imports.append(f"import winget-cloud-packages.json {upgrade} only= except=")
-        if upgrade:
-            titles.append(GCLOUD_STEP)
-    assert result.stdout.splitlines() == [
-        *titles,
-        "Reload PATH from the registry",
-        "Install PowerShell modules (PSScriptAnalyzer, PSFzf)",
-        "Run install.py (fonts, git repos)",
-        "Wait for the Go tools build",
-        *imports,
-    ], result.stderr
+INSTALL_PY = "uv run --locked --no-dev install.py"
+SET_UP_PYTHON = [
+    "* Set up Python",
+    "uv python install --default",
+    "uv sync --locked --no-dev --inexact",
+]
 
 
-@pytest.mark.parametrize(("flag", "suffix"), [("", ""), ("-Upgrade", " --upgrade")])
-def test_install_ps1_links_dotfiles_apart_from_the_fonts(home, flag, suffix):
-    script = INSTALL_STEP_SCRIPT.format(
-        install=INSTALL_PS1,
-        flags=flag,
-        upgrade="$true" if flag else "$false",
-        run="Run install.py*",
-    )
+def run_install_steps(home: Path, flags: str) -> list[str]:
+    script = INSTALL_STEP_SCRIPT.format(install=INSTALL_PS1, missing="", flags=flags)
     result = run_pwsh(script, home)
-    # install.py warns that --upgrade has no effect on the dotfiles
-    assert result.stdout.splitlines()[-2:] == [
-        "uv run --locked --no-dev install.py -d -y",
-        f"uv run --locked --no-dev install.py -f -g -y{suffix}",
-    ], result.stderr
+    lines = result.stdout.splitlines()
+    done = next((i for i, line in enumerate(lines) if line.startswith("==> Done")), None)
+    assert done is not None, result.stdout + result.stderr
+    return [line for line in lines[1:done] if line and not line.startswith("    Not in this run")]
 
 
 @pytest.mark.parametrize("upgrade", [False, True], ids=["install", "upgrade"])
-@pytest.mark.parametrize("only", ["Go", "Cloud"])
-def test_install_ps1_only_runs_that_part(home, only, upgrade):
-    flags = f"-Only {only}{' -Upgrade' if upgrade else ''}"
-    script = INSTALL_STEP_SCRIPT.format(
-        install=INSTALL_PS1, flags=flags, upgrade="$true" if upgrade else "$false", run="*"
-    )
-    result = run_pwsh(script, home)
+def test_install_ps1_steps_build_go_tools_while_packages_install(home, upgrade):
     verb = "Install and upgrade" if upgrade else "Install missing"
-    if only == "Go":
-        expected = [
-            f"{verb} Go (packages\\winget-packages.json)",
-            f"{verb} Go tools (install.py -t)",
-            f"import winget-packages.json {upgrade} only=GoLang.Go except=",
-            f"uv run --locked --no-dev install.py -t -y{' --upgrade' if upgrade else ''}",
-        ]
-    else:
-        expected = [
-            f"{verb} cloud CLIs (packages\\winget-cloud-packages.json)",
-            *([GCLOUD_STEP] if upgrade else []),
-            f"import winget-cloud-packages.json {upgrade} only= except=",
-            *(["update gcloud"] if upgrade else []),
-        ]
-    assert result.stdout.splitlines() == expected, result.stderr
+    flag = " --upgrade" if upgrade else ""
+    toolchain, *others = [
+        " ".join(id for id in catalog_ids("winget") if (id in TOOLCHAIN_IDS) is first)
+        for first in (True, False)
+    ]
+    assert run_install_steps(home, "-Cloud" + " -Upgrade" * upgrade) == [
+        f"* {verb} uv, go (winget)",
+        f"winget {toolchain} {upgrade}",
+        "sync PATH",
+        *SET_UP_PYTHON,
+        "* Start building the Go tools in the background (install.py -t)",
+        f"build {upgrade}",
+        # install.py warns that --upgrade has no effect on the dotfiles
+        "* Run install.py (dotfiles)",
+        f"{INSTALL_PY} -d -y",
+        f"* {verb} winget packages",
+        f"winget {others[0]} {upgrade}",
+        "sync PATH",
+        *(
+            ["* Upgrade gcloud with its own updater (gcloud components update)", "update gcloud"]
+            * upgrade
+        ),
+        "* Install PowerShell modules (PSFzf, PSScriptAnalyzer)",
+        "pwsh -NoProfile -NonInteractive -Command foreach ($m in 'PSFzf', 'PSScriptAnalyzer') { "
+        "if (-not (Get-Module -ListAvailable $m)) { "
+        "Install-PSResource $m -Scope CurrentUser -TrustRepository -Quiet } }",
+        "* Run install.py (fonts, git repos)",
+        f"{INSTALL_PY} -f -g -y{flag}",
+        "* Wait for the Go tools build",
+        "wait",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        # Nothing runs next to the Go tools, so they build in the foreground
+        (
+            "-Upgrade -Only go",
+            [
+                "* Install and upgrade go (winget)",
+                "winget GoLang.Go True",
+                "sync PATH",
+                *SET_UP_PYTHON,
+                "* Install and upgrade Go tools (install.py -t)",
+                f"{INSTALL_PY} -t -y --upgrade",
+            ],
+        ),
+        (
+            "-Only cloud",
+            [
+                "* Install missing winget packages",
+                f"winget {' '.join(CLOUD_IDS)} False",
+                "sync PATH",
+            ],
+        ),
+        ("-Only fonts", [*SET_UP_PYTHON, "* Run install.py (fonts)", f"{INSTALL_PY} -f -y"]),
+        (
+            "-Skip go,shell,search,git,editor,ai,system,fonts",
+            [
+                "* Install missing uv (winget)",
+                "winget astral-sh.uv False",
+                "sync PATH",
+                *SET_UP_PYTHON,
+                "* Install missing winget packages",
+                "winget Git.Git jqlang.jq ezwinports.make Microsoft.PowerShell MikeFarah.yq False",
+                "sync PATH",
+            ],
+        ),
+    ],
+    ids=["only-go", "only-cloud", "only-fonts", "skip"],
+)
+def test_install_ps1_steps_leave_out_what_has_nothing_to_do(home, flags, expected):
+    assert run_install_steps(home, flags) == expected
 
 
 # gcloud and the elevated process are stubs; like gcloud, the stub puts its Python "copy" in TMPDIR
@@ -831,8 +872,6 @@ def test_install_ps1_builds_go_tools_in_the_background(home, flag, suffix):
     build = f"run --locked --no-dev install.py -t -y{suffix}"
     # the build's output waits for Wait-GoTool, after install.py's other actions
     assert result.stdout.splitlines() == [
-        "uv python install --default",
-        "uv sync --locked --no-dev --inexact",
         f"> uv {build} (in the background)",
         f"start uv {build} in {ROOT.name}",
         "Building the Go tools in the background; their output follows once they are done",

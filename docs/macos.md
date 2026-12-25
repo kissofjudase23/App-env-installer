@@ -13,12 +13,13 @@ system Python is required.
 ```bash
 git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
-bash install.sh   # or: make install
-bash install.sh --list   # only show the packages and what each is for
+bash install.sh                     # or: make install
+bash install.sh --list              # only show the packages and what each is for
+bash install.sh --skip ai,fonts     # leave out groups of packages
 bash install.sh --help
 ```
 
-Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.sh` will:
 1. Install Homebrew (if missing), then Go, uv and zsh from the [Brewfile](../packages/Brewfile).

@@ -12,17 +12,25 @@ trap 'on_error $? ${LINENO}' ERR
 
 UPGRADE=0
 CLOUD=0
-# go or cloud: run only that part (--only)
+# Space-separated groups: run only these (--only), or all but these (--skip)
 ONLY=""
+SKIP=""
 # Only show the packages (--list)
 LIST=0
-# packages/catalog.txt without what this OS does not install (read_catalog), one entry per item
+# The groups of packages/catalog.txt (read_catalog); GROUP_WHEN is "optional" or empty
+GROUP_IDS=()
+GROUP_TITLES=()
+GROUP_WHEN=()
+# Its items without those that this OS does not install; ITEM_GROUPS has indexes into GROUP_IDS
 ITEM_GROUPS=()
 ITEM_NAMES=()
 ITEM_DESCS=()
 ITEM_SOURCES=()
 # Its installed version, "-" when that is unknown, empty when it is missing (read_versions)
 ITEM_VERSIONS=()
+# The groups of this run and the sources of their packages, each between spaces
+RUN_GROUPS=" "
+RUN_SOURCES=" "
 # "function|Title" steps plan_steps picks for main
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error and on_exit
@@ -30,6 +38,8 @@ CURRENT_STEP=""
 # When that step started, and the seconds each step before it took
 STEP_START=0
 STEP_SECONDS=()
+# Set once setup_brew has run
+BREW_READY=0
 # The background Go tools build (start_go_tools) and its output
 GO_TOOLS_PID=""
 GO_TOOLS_LOG=""
@@ -134,21 +144,23 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud] [--list]
+Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS] [--list]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
 
 Options:
-  --upgrade   Also upgrade what is already installed (packages, release
-              tools, Go tools, Nerd Fonts); without it, only what is
-              missing gets installed. Details: docs/configuration.md#updating
-  --cloud     Also install the cloud CLIs aws, az, gcloud and terraform;
-              pass it together with --upgrade to upgrade them too
-  --only PART Do only this part, on a machine that is already set up:
-              go (Go and the Go tools) or cloud (the cloud CLIs)
-  --list      Show the packages and what each is for, then exit without
-              installing anything; add --cloud to include the cloud CLIs
-  -h, --help  Show this help and exit
+  --upgrade      Also upgrade what is already installed (packages, release
+                 tools, Go tools, Nerd Fonts); without it, only what is
+                 missing gets installed. Details: docs/configuration.md#updating
+  --cloud        Also install the cloud CLIs aws, az, gcloud and terraform;
+                 pass it together with --upgrade to upgrade them too
+  --skip GROUPS  Leave these groups out, e.g. --skip ai,fonts
+  --only GROUPS  Install only these groups, e.g. --only go or --only git,search
+  --list         Show the packages of each group and what they are for, then
+                 exit without installing anything
+  -h, --help     Show this help and exit
+
+--list shows the names of the groups in brackets.
 USAGE
 }
 
@@ -165,11 +177,11 @@ function parse_args() {
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
             --list) LIST=1 ;;
-            --only)
-                case "${2:-}" in
-                    go | cloud) ONLY="$2" ;;
-                    *) usage_error "--only takes go or cloud" ;;
-                esac
+            --only | --skip)
+                if [[ "${2:-}" != [[:alnum:]]* ]]; then
+                    usage_error "$1 takes a comma-separated list of groups"
+                fi
+                if [[ "$1" == --only ]]; then ONLY+=" ${2//,/ }"; else SKIP+=" ${2//,/ }"; fi
                 shift
                 ;;
             -h | --help)
@@ -181,7 +193,10 @@ function parse_args() {
         shift
     done
     if [[ -n "${ONLY}" ]] && ((CLOUD == 1)); then
-        usage_error "--only and --cloud cannot be combined"
+        usage_error "--only and --cloud cannot be combined; add cloud to the list instead"
+    fi
+    if [[ -n "${ONLY}" && -n "${SKIP}" ]]; then
+        usage_error "--only and --skip cannot be combined"
     fi
 }
 
@@ -237,7 +252,7 @@ function detect_os() {
     esac
 }
 
-####### Packages #######
+####### Groups and packages #######
 
 # Put what earlier runs installed on PATH, which the caller's shell may lack
 function load_env() {
@@ -247,16 +262,21 @@ function load_env() {
     esac
 }
 
+# Read packages/catalog.txt into the GROUP_ and ITEM_ arrays
 function read_catalog() {
-    local name desc sources source here group=""
+    local name desc sources source here
     while IFS='|' read -r name desc sources; do
         # read trims the padding around a column
         read -r name <<< "${name}"
         read -r desc <<< "${desc}"
         case "${name}" in
             "" | "#"*) continue ;;
-            "["*"]")
-                group="${name:1:${#name}-2}"
+            "["*)
+                # [group] Title | optional
+                name="${name#[}"
+                GROUP_IDS+=("${name%%]*}")
+                GROUP_TITLES+=("${name#*] }")
+                GROUP_WHEN+=("${desc}")
                 continue
                 ;;
         esac
@@ -270,22 +290,12 @@ function read_catalog() {
             esac
         done
         if [[ -n "${here}" ]]; then
-            ITEM_GROUPS+=("${group}")
+            ITEM_GROUPS+=("$((${#GROUP_IDS[@]} - 1))")
             ITEM_NAMES+=("${name}")
             ITEM_DESCS+=("${desc}")
             ITEM_SOURCES+=("${here# }")
         fi
     done < packages/catalog.txt
-}
-
-# Succeeds when catalog item number $1 is part of this run
-function in_this_run() {
-    local group="${ITEM_GROUPS[$1]}"
-    case "${ONLY}" in
-        go) [[ "${group}" == "Go" ]] ;;
-        cloud) [[ "${group}" == "Cloud CLIs" ]] ;;
-        *) ((CLOUD == 1)) || [[ "${group}" != "Cloud CLIs" ]] ;;
-    esac
 }
 
 # Print "source version" for each installed package in the catalog, "-" standing for no version
@@ -356,21 +366,87 @@ function read_versions() {
     done
 }
 
+# Set RUN_GROUPS from the options
+function select_groups() {
+    local i id given
+    read -r -a given <<< "${ONLY}${SKIP}"
+    for ((i = 0; i < ${#given[@]}; i++)); do
+        if [[ " ${GROUP_IDS[*]} " != *" ${given[i]} "* ]]; then
+            usage_error "Unknown group: ${given[i]} (there are: ${GROUP_IDS[*]})"
+        fi
+    done
+    if [[ "${SKIP} " == *" core "* ]]; then
+        usage_error "The core group cannot be skipped: the installers need it"
+    fi
+
+    RUN_GROUPS=" "
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        id="${GROUP_IDS[i]}"
+        if [[ -n "${ONLY}" ]]; then
+            [[ "${ONLY} " == *" ${id} "* ]] || continue
+        elif [[ "${SKIP} " == *" ${id} "* ]]; then
+            continue
+        elif [[ "${GROUP_WHEN[i]}" == optional && ("${id}" != cloud || "${CLOUD}" == 0) ]]; then
+            continue
+        fi
+        RUN_GROUPS+="${id} "
+    done
+}
+
+# Set RUN_SOURCES from RUN_GROUPS
+function select_sources() {
+    local i id
+    RUN_SOURCES=" "
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        id="${GROUP_IDS[ITEM_GROUPS[i]]}"
+        # The other groups need the core one, so --only adds what is missing of it
+        if in_run "${id}" || [[ "${id}" == core && -z "${ITEM_VERSIONS[i]}" ]]; then
+            RUN_SOURCES+="${ITEM_SOURCES[i]} "
+        fi
+    done
+}
+
+# Succeeds when group $1 is in this run
+function in_run() {
+    [[ "${RUN_GROUPS}" == *" $1 "* ]]
+}
+
+# Succeeds when the package with source $1, e.g. brew:fd, is in this run
+function wanted() {
+    [[ "${RUN_SOURCES}" == *" $1 "* ]]
+}
+
+# Print those of the names after $1 whose source of kind $1 is in this run, as "a, b"
+function wanted_names() {
+    local kind="$1" name names=""
+    shift
+    for name in "$@"; do
+        if wanted "${kind}:${name}"; then names+="${names:+, }${name}"; fi
+    done
+    echo "${names}"
+}
+
 # Print the packages of this run by group, each with its installed version and what it is for
 function show_packages() {
-    local i version group=""
+    local i id version group="" left_out=""
     echo "    Packages (+ is not installed yet):"
     for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
-        in_this_run "${i}" || continue
+        wanted "${ITEM_SOURCES[i]%% *}" || continue
         if [[ "${ITEM_GROUPS[i]}" != "${group}" ]]; then
             group="${ITEM_GROUPS[i]}"
-            echo "      ${group}"
+            echo "      ${GROUP_TITLES[group]} [${GROUP_IDS[group]}]"
         fi
         version="${ITEM_VERSIONS[i]}"
         if [[ -n "${version}" ]]; then printf '       '; else paint 32 "      +"; fi
         version="${version#-}"
         printf ' %-24s  %s\n' "${ITEM_NAMES[i]}${version:+ ${version}}" "${ITEM_DESCS[i]}"
     done
+    for id in "${GROUP_IDS[@]}"; do
+        in_run "${id}" || left_out+=" ${id}"
+    done
+    if [[ -z "${ONLY}" && -n "${left_out}" ]]; then
+        echo "    Not in this run:${left_out}"
+    fi
 }
 
 # Print what this run installed and upgraded; $@ is ITEM_VERSIONS from before it
@@ -539,10 +615,21 @@ function apt_suite() {
     fi
 }
 
-# apt-get install the packages listed in file $1 (# comments allowed)
+# Print the packages in file $1 (# comments allowed) that are in this run
+function wanted_debs() {
+    local name
+    sed -e 's/#.*//' "$1" | while read -r name; do
+        if [[ -n "${name}" ]] && wanted "apt:${name}"; then echo "${name}"; fi
+    done
+}
+
+# apt-get install the packages in file $1 that are in this run
 function apt_install() {
     local -a pkgs flags=(-y)
-    read -r -d '' -a pkgs < <(sed -e 's/#.*//' "$1") || true
+    read -r -d '' -a pkgs < <(wanted_debs "$1") || true
+    if ((${#pkgs[@]} == 0)); then
+        return
+    fi
     # Without --upgrade only install what is missing, like winget import --no-upgrade
     if ((UPGRADE == 0)); then
         flags+=(--no-upgrade)
@@ -551,17 +638,25 @@ function apt_install() {
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install "${flags[@]}" "${pkgs[@]}"
 }
 
-function install_pkgs_for_ubuntu() {
-    echo "Installing apt packages for Ubuntu..."
-
-    add_gh_apt_repo
-    # One apt-get update for both: install_cloud_pkgs_for_ubuntu installs from these repos later
-    if ((CLOUD == 1)); then
+# One apt-get update for all the repos of this run
+function refresh_apt() {
+    if wanted apt:gh; then
+        add_gh_apt_repo
+    fi
+    if in_run cloud; then
         add_cloud_apt_repos
     fi
     sudo apt-get update -y
-    apt_install packages/apt-packages.txt
+}
 
+function install_pkgs_for_ubuntu() {
+    apt_install packages/apt-packages.txt
+    if wanted direct:uv; then
+        install_uv_for_ubuntu
+    fi
+}
+
+function install_uv_for_ubuntu() {
     # Never let the uv installer edit rc files (they may be symlinks into this repo);
     # common.sh already puts ~/.local/bin on PATH
     if ! command -v uv &> /dev/null; then
@@ -609,7 +704,7 @@ function go_is_recent_enough() {
 function install_go_for_ubuntu() {
     # Bootstrap go only; later versions are fetched by the go command via GOTOOLCHAIN. So a plain
     # --upgrade keeps this one too, and only --upgrade --only go replaces it with the latest.
-    if [[ "${ONLY}:${UPGRADE}" != go:1 ]] && go_is_recent_enough; then
+    if [[ -z "${ONLY}" || "${UPGRADE}" == 0 ]] && go_is_recent_enough; then
         echo "Go $(go env GOVERSION) found, skip bootstrap"
         return
     fi
@@ -645,32 +740,32 @@ function install_release_tools_for_ubuntu() {
 
     # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
-    if ! keep_min_version fzf "${current}" "${FZF_MIN_VERSION}" &&
+    if wanted direct:fzf && ! keep_min_version fzf "${current}" "${FZF_MIN_VERSION}" &&
         ! release_is_latest junegunn/fzf "${RELEASE_BIN_DIR}/fzf"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf
     fi
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
+    if wanted direct:eza && ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
         install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
     fi
 
-    if ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
+    if wanted direct:delta && ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
         install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
     fi
 
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
+    if wanted direct:starship && ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
         install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
     fi
 
     # apt's yq is a different tool, and apt has no actionlint
-    if ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
+    if wanted direct:yq && ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
         install_github_binary mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" yq "yq_linux_${arch}"
     fi
 
-    if ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
+    if wanted direct:actionlint && ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
         install_github_binary rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$" actionlint
     fi
 }
@@ -709,13 +804,6 @@ function add_cloud_apt_repos() {
     add_apt_repo hashicorp hashicorp.asc "${hashicorp}/gpg" "${hashicorp} ${hashicorp_suite} main"
 }
 
-# For --only cloud, which runs no install_pkgs_for_ubuntu
-function refresh_cloud_apt_repos() {
-    add_cloud_apt_repos
-    sudo apt-get update -y
-}
-
-# The apt repos were added before the apt-get update of an earlier step
 function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
@@ -750,21 +838,44 @@ function load_brew_env() {
     done
 }
 
-# One brew bundle of the Brewfiles $@ (stdin without any). Without --upgrade only install what is
-# missing, like winget import --no-upgrade; an explicit --upgrade also wins over
-# HOMEBREW_BUNDLE_NO_UPGRADE
+# Print the Brewfile lines of the packages in this run: with $1 basics those that
+# install_brew_basics_for_darwin takes, with others the rest
+function wanted_brews() {
+    local line kind name part
+    cat packages/Brewfile packages/Brewfile.cloud | while read -r line; do
+        kind="${line%% *}"
+        name="${line#*\"}"
+        name="${name%%\"*}"
+        part=others
+        case "${kind}:${name}" in
+            brew:go | brew:uv | brew:zsh) part=basics ;;
+        esac
+        case "${kind}" in
+            brew | cask) wanted "${kind}:${name}" || continue ;;
+            tap) [[ "${RUN_SOURCES}" == *" brew:${name}/"* ]] || continue ;;
+            *) continue ;;
+        esac
+        if [[ "${part}" == "$1" ]]; then echo "${line}"; fi
+    done
+}
+
+# One brew bundle of the Brewfile on stdin. Without --upgrade only install what is missing, like
+# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
-        cat "$@" | brew bundle install --upgrade --file=-
+        brew bundle install --upgrade --file=-
     else
         # greedy only matters to upgrades, and brew installs a cask that has it on its own, after
         # the batch whose downloads run concurrently
-        cat "$@" | sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
+        sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
     fi
 }
 
-# Homebrew itself; with --upgrade also its package lists
+# Homebrew itself; with --upgrade also its package lists. Only the first call does anything
 function setup_brew() {
+    if ((BREW_READY == 1)); then
+        return
+    fi
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
@@ -776,51 +887,40 @@ function setup_brew() {
     if ((UPGRADE == 1)); then
         brew update
     fi
+    BREW_READY=1
 }
 
+# Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps the
+# later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
 function install_brew_basics_for_darwin() {
     setup_brew
-    # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
-    # the later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
-    grep -E '^brew "(go|uv|zsh)"$' packages/Brewfile | brew_bundle
+    wanted_brews basics | brew_bundle
 }
 
+# One brew bundle installs everything else in one batch, so the cloud casks download alongside
 function install_pkgs_for_darwin() {
-    # One brew bundle installs everything in one batch, so the cloud casks download alongside
-    local brewfiles=(packages/Brewfile)
-    if ((CLOUD == 1)); then
-        brewfiles+=(packages/Brewfile.cloud)
-    fi
+    setup_brew
     # claude-code@latest conflicts with the claude-code cask that an older Brewfile installed
-    if brew list --cask claude-code &> /dev/null; then
+    if wanted cask:claude-code@latest && brew list --cask claude-code &> /dev/null; then
         echo "Replacing the claude-code cask with claude-code@latest..."
         brew uninstall --cask claude-code
     fi
-    brew_bundle "${brewfiles[@]}"
-}
-
-# --only go
-function install_go_for_darwin() {
-    setup_brew
-    grep -E '^brew "go"$' packages/Brewfile | brew_bundle
-}
-
-# --only cloud
-function install_cloud_pkgs_for_darwin() {
-    setup_brew
-    brew_bundle packages/Brewfile.cloud
+    wanted_brews others | brew_bundle
 }
 
 ####### Python, install.py and the background Go tools build #######
 
-# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
-# while later steps install packages; wait_go_tools prints its output
-function start_go_tools() {
+function setup_python() {
     # No argument: uv reads the version from .python-version
     uv python install --default
     # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     uv sync --locked --no-dev --inexact
+}
+
+# Build the Go tools (install.py -t) in the background, so the compile runs while later steps install
+# packages; wait_go_tools prints its output
+function start_go_tools() {
     local args=(-t -y)
     if ((UPGRADE == 1)); then
         args+=(--upgrade)
@@ -850,7 +950,6 @@ function install_fonts() {
     install_py -f
 }
 
-# --only go: no other step to run meanwhile, so the Go tools build in the foreground
 function run_go_tools() {
     install_py -t
 }
@@ -903,73 +1002,79 @@ function change_default_shell_to_zsh() {
 
 ####### Plan and main #######
 
-# Every step goes in STEPS, so the plan printed up front matches what runs
+# Add step $2 ("function|Title") when group $1 is in this run
+function plan_group() {
+    if in_run "$1"; then STEPS+=("$2"); fi
+}
+
+# Every step goes in STEPS, so the plan printed up front matches what runs; those that have nothing
+# to do for the groups of this run stay out.
+# The login shell changes early: it can ask for a password, which should not wait until everything is
+# installed (caching it up front does not help, since brew resets sudo's cached credentials).
 function plan_steps() {
-    local missing="Install missing" latest="Install" go_tools
+    local missing="Install missing" latest="Install" names setup
     if ((UPGRADE == 1)); then
         missing="Install and upgrade" latest="Install the latest"
     fi
-    local ubuntu_cloud=(
-        "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
-        "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
-    )
 
-    case "${ONLY}:${DETECTED_OS}" in
-        go:Darwin) STEPS=("install_go_for_darwin|${missing} Go (packages/Brewfile)") ;;
-        go:Linux) STEPS=("install_go_for_ubuntu|${latest} Go (go.dev)") ;;
-        cloud:Darwin) STEPS=("install_cloud_pkgs_for_darwin|${missing} cloud CLIs (packages/Brewfile.cloud)") ;;
-        cloud:Linux) STEPS=("refresh_cloud_apt_repos|Add and refresh the cloud apt repos" "${ubuntu_cloud[@]}") ;;
-    esac
-    if [[ "${ONLY}" == go ]]; then
-        STEPS+=("run_go_tools|${missing} Go tools (install.py -t)")
+    STEPS=()
+    if [[ "${DETECTED_OS}" == Darwin ]]; then
+        names="$(wanted_names brew go uv zsh)"
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_brew_basics_for_darwin|${missing} ${names} (Homebrew)")
+        fi
+        plan_group shell "change_default_shell_to_zsh|Make zsh the default shell"
+    else
+        if [[ "${RUN_SOURCES}" == *" apt:"* ]]; then
+            STEPS+=("refresh_apt|Add the apt repos and refresh the package lists")
+        fi
+        names="$(wanted_names direct uv)"
+        if [[ -n "$(wanted_debs packages/apt-packages.txt)" ]]; then
+            names="apt packages${names:+ and uv}"
+        fi
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_pkgs_for_ubuntu|${missing} ${names}")
+        fi
+        plan_group shell "change_default_shell_to_zsh|Make zsh the default shell"
+        plan_group search "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
+        plan_group go "install_go_for_ubuntu|Bootstrap Go"
     fi
-    if [[ -n "${ONLY}" ]]; then
+    # The steps that run install.py need it too; on macOS the fonts come from the Brewfile
+    if in_run core || in_run shell || in_run go || { in_run fonts && [[ "${DETECTED_OS}" == Linux ]]; }; then
+        STEPS+=("setup_python|Set up Python")
+    fi
+
+    # The steps from here on run while the Go tools compile
+    setup=${#STEPS[@]}
+    plan_group shell "link_dotfiles|Run install.py (dotfiles, git repos)"
+    if [[ "${DETECTED_OS}" == Darwin ]]; then
+        if [[ -n "$(wanted_brews others)" ]]; then
+            STEPS+=("install_pkgs_for_darwin|${missing} Homebrew packages")
+        fi
+    else
+        names="$(wanted_names direct fzf eza delta starship yq actionlint)"
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_release_tools_for_ubuntu|${latest} ${names} (GitHub releases)")
+        fi
+        plan_group editor "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
+        plan_group cloud "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
+        plan_group cloud "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
+        plan_group fonts "install_fonts|Run install.py (fonts)"
+    fi
+    if ! in_run go; then
         return
     fi
-
-    # Steps from start_go_tools to wait_go_tools run while the Go tools compile. The login shell
-    # changes early: it can ask for a password, which should not wait until everything is installed
-    # (caching it up front does not help, since brew resets sudo's cached credentials)
-    local shell="change_default_shell_to_zsh|Make zsh the default shell"
-    local dotfiles="link_dotfiles|Run install.py (dotfiles, git repos)"
-    go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
-    case "${DETECTED_OS}" in
-        Darwin)
-            local listed="packages/Brewfile"
-            if ((CLOUD == 1)); then
-                listed+=" + Brewfile.cloud"
-            fi
-            STEPS=(
-                "install_brew_basics_for_darwin|${missing} Homebrew, Go, uv and zsh"
-                "${shell}"
-                "start_go_tools|${go_tools}"
-                "${dotfiles}"
-                "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
-            )
-            ;;
-        Linux)
-            local apt="apt packages and uv"
-            if ((CLOUD == 1)); then
-                apt+=" (adds the cloud apt repos)"
-            fi
-            STEPS=(
-                "install_pkgs_for_ubuntu|${missing} ${apt}"
-                "${shell}"
-                "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
-                "install_go_for_ubuntu|Bootstrap Go"
-                "start_go_tools|${go_tools}"
-                "${dotfiles}"
-                "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship, yq, actionlint (GitHub releases)"
-                "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
-            )
-            if ((CLOUD == 1)); then
-                STEPS+=("${ubuntu_cloud[@]}")
-            fi
-            # macOS gets its fonts from the Brewfile
-            STEPS+=("install_fonts|Run install.py (fonts)")
-            ;;
-    esac
-    STEPS+=("wait_go_tools|Wait for the Go tools build")
+    if ((${#STEPS[@]} == setup)); then
+        # Nothing to run meanwhile, so build in the foreground
+        STEPS+=("run_go_tools|${missing} Go tools (install.py -t)")
+    else
+        STEPS=(
+            "${STEPS[@]:0:setup}"
+            "start_go_tools|Start building the Go tools in the background (install.py -t)"
+            "${STEPS[@]:setup}"
+            "wait_go_tools|Wait for the Go tools build"
+        )
+    fi
 }
 
 # main's EXIT trap; CURRENT_STEP is still set when a step failed, called exit or was interrupted
@@ -994,7 +1099,9 @@ function main() {
     detect_os
     load_env
     read_catalog
+    select_groups
     read_versions
+    select_sources
     if ((LIST == 1)); then
         heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
         show_packages
@@ -1003,12 +1110,16 @@ function main() {
     plan_steps
 
     local before=("${ITEM_VERSIONS[@]}")
-    local mode="install" hint=" Open a new terminal to load the shell config."
+    local mode="install" hint="" groups="${RUN_GROUPS# }"
     if ((UPGRADE == 1)); then
         mode="upgrade"
     fi
     if [[ -n "${ONLY}" ]]; then
-        mode+=" only ${ONLY}" hint=""
+        groups="${groups% }"
+        mode+=" only ${groups// /, }"
+    fi
+    if in_run shell; then
+        hint=" Open a new terminal to load the shell config."
     fi
     heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
     show_packages

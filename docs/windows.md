@@ -13,9 +13,10 @@ Windows 10/11 with `winget` ("App Installer", preinstalled on Windows 11) and `g
 ```powershell
 git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
-powershell -ExecutionPolicy Bypass -File .\install.ps1            # first run; later: make install
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade   # also upgrade what is installed (make upgrade)
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -List      # only show the packages and what each is for
+powershell -ExecutionPolicy Bypass -File .\install.ps1                   # first run; later: make install
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade          # also upgrade what is installed (make upgrade)
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -List             # only show the packages and what each is for
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts    # leave out groups of packages
 ```
 
 `-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions:
@@ -26,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -List      # only show th
 
 With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell which version is installed. When there is an update, Windows asks for administrator rights and the update runs in a new window.
 
-Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
+The groups are explained in [configuration.md](configuration.md#choosing-groups). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
 `install.ps1` runs on the built-in Windows PowerShell 5.1 and will:
 1. Run `winget import` for Go and uv from [packages/winget-packages.json](../packages/winget-packages.json).

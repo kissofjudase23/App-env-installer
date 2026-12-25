@@ -25,7 +25,7 @@
 
 Any other key is rejected, so a typo such as `oss:` fails before anything is installed.
 
-OS packages live in [packages/](../packages): [Brewfile](../packages/Brewfile) (macOS), [apt-packages.txt](../packages/apt-packages.txt) (Ubuntu), [winget-packages.json](../packages/winget-packages.json) (Windows).
+OS packages live in [packages/](../packages): [Brewfile](../packages/Brewfile) (macOS), [apt-packages.txt](../packages/apt-packages.txt) (Ubuntu), [winget-packages.json](../packages/winget-packages.json) (Windows). To install only some of them on one machine, [choose groups](#choosing-groups) instead of editing these files.
 
 ## Dotfiles Linked
 
@@ -74,15 +74,37 @@ bash install.sh --list              # or: make list
 bash install.sh --list --cloud      # with the cloud CLIs; or: make list CLOUD=1
 ```
 
-On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. `--only go` and `--only cloud` narrow the list as they narrow the install. After the steps, a run also lists what it installed and which versions it upgraded.
+On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. After the steps, a run also lists what it installed and which versions it upgraded.
 
 "Installed" means by the package manager of that OS (`brew`, `apt`, `winget`), `go install`, or the installers themselves: on macOS, an app you put into `/Applications` by hand has a `+` too.
 
-The descriptions come from [packages/catalog.txt](../packages/catalog.txt), which only describes: what gets installed is up to the package files, `config.yaml` and the installers. When you add or remove a package there, change its line in `catalog.txt` too; a test fails when the two differ.
+The groups and descriptions come from [packages/catalog.txt](../packages/catalog.txt). When you add a package to a package file or `config.yaml`, or remove one, change its line in `catalog.txt` too; a test fails when the two differ.
+
+## Choosing groups
+
+The list shows each group's name in brackets, e.g. `Search and files [search]`. Pass those names to leave groups out, or to install only some:
+
+```bash
+bash install.sh --skip ai,fonts          # everything but these
+bash install.sh --only git,search        # only these
+bash install.sh --upgrade --only go      # with --upgrade, also upgrade them
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Only git,search
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
+```
+
+- Add `--list` (`-List`) to see what a choice covers without installing it.
+- `core` has the tools the installers and `make` targets need. It cannot be skipped, and `--only` adds what is missing of it.
+- `shell` includes the dotfiles, oh-my-zsh and, on macOS and Ubuntu, making zsh the login shell. `go` includes the Go tools.
+- `cloud` is only installed on request, with `--cloud` or `--only cloud` ([details](#optional-cloud-clis)).
+- A choice counts for one run: the next one without `--skip` installs those groups. Skipping a group never uninstalls it.
 
 ## Optional cloud CLIs
 
-`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request:
+`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--only cloud` installs nothing else):
 
 ```bash
 bash install.sh --cloud              # or: make install CLOUD=1
@@ -123,12 +145,12 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 
 ### Upgrading only Go or only the cloud CLIs
 
-On a machine that is already set up, these run just that part of `--upgrade`, without going through all the other packages first:
+These run just that part of `--upgrade`, without going through all the other packages first ([`--only`](#choosing-groups) does the same for any group):
 
 | Command | What it does | Runs |
 | --- | --- | --- |
-| `make go_upgrade` | Upgrades Go (on Ubuntu, replaces `/usr/local/go` with the latest release from go.dev), then rebuilds the outdated Go tools | `bash install.sh --upgrade --only go`, `install.ps1 -Upgrade -Only Go` |
-| `make cloud_upgrade` | Upgrades `aws`, `az`, `gcloud` and `terraform`, and installs those that are missing | `bash install.sh --upgrade --only cloud`, `install.ps1 -Upgrade -Only Cloud` |
+| `make go_upgrade` | Upgrades Go (on Ubuntu, replaces `/usr/local/go` with the latest release from go.dev), then rebuilds the outdated Go tools | `bash install.sh --upgrade --only go`, `install.ps1 -Upgrade -Only go` |
+| `make cloud_upgrade` | Upgrades `aws`, `az`, `gcloud` and `terraform`, and installs those that are missing | `bash install.sh --upgrade --only cloud`, `install.ps1 -Upgrade -Only cloud` |
 
 ### What you update yourself
 

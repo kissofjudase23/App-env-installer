@@ -50,6 +50,8 @@ def run_shell(
     return subprocess.run(
         [*cmd, *(["-i"] if interactive else []), flag, script, shell, *args],
         env=env,
+        # like main, which changes to the repo before it reads packages/
+        cwd=ROOT,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -360,17 +362,20 @@ def test_github_release_asset_verifies_sha256(home, name, digest, error, downloa
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ([], "UPGRADE=0 CLOUD=0 ONLY="),
-        (["--upgrade"], "UPGRADE=1 CLOUD=0 ONLY="),
-        (["--cloud"], "UPGRADE=0 CLOUD=1 ONLY="),
-        (["--cloud", "--upgrade"], "UPGRADE=1 CLOUD=1 ONLY="),
-        (["--only", "go", "--upgrade"], "UPGRADE=1 CLOUD=0 ONLY=go"),
-        (["--only", "cloud"], "UPGRADE=0 CLOUD=0 ONLY=cloud"),
+        ([], "UPGRADE=0 CLOUD=0 ONLY= SKIP="),
+        (["--upgrade"], "UPGRADE=1 CLOUD=0 ONLY= SKIP="),
+        (["--cloud"], "UPGRADE=0 CLOUD=1 ONLY= SKIP="),
+        (["--cloud", "--upgrade"], "UPGRADE=1 CLOUD=1 ONLY= SKIP="),
+        (["--only", "go", "--upgrade"], "UPGRADE=1 CLOUD=0 ONLY= go SKIP="),
+        (["--only", "git,cloud"], "UPGRADE=0 CLOUD=0 ONLY= git cloud SKIP="),
+        (["--skip", "ai,fonts", "--cloud"], "UPGRADE=0 CLOUD=1 ONLY= SKIP= ai fonts"),
+        (["--skip", "ai", "--skip", "go"], "UPGRADE=0 CLOUD=0 ONLY= SKIP= ai go"),
     ],
 )
 def test_parse_args(home, args, expected):
     script = (
-        'source "$1"; shift; parse_args "$@"; echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD} ONLY=${ONLY}"'
+        'source "$1"; shift; parse_args "$@"; '
+        'echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD} ONLY=${ONLY} SKIP=${SKIP}"'
     )
     result = run_install_sh(script, home, *args)
     assert (result.returncode, result.stdout) == (0, f"{expected}\n"), result.stderr
@@ -380,27 +385,97 @@ def test_parse_args(home, args, expected):
 def test_parse_args_help(home, flag):
     result = run_install_sh('source "$1"; parse_args "$2"', home, flag)
     assert result.returncode == 0
-    assert result.stdout.startswith(
-        "Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud] [--list]"
-    )
+    assert result.stdout.startswith("Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS")
+    assert all(len(line) <= 80 for line in result.stdout.splitlines()[1:])
     assert result.stderr == ""
+
+
+# What main does up to plan_steps, on macOS unless a script sets DETECTED_OS. Everything counts as
+# installed unless a script replaces installed_sources
+SELECT = """
+DETECTED_OS=Darwin
+installed_sources() { printf '%s 1.0\\n' ${ITEM_SOURCES[*]} brew:terraform; }
+select_packages() {
+    parse_args "$@"
+    read_catalog
+    select_groups
+    read_versions
+    select_sources
+}
+"""
 
 
 @pytest.mark.parametrize(
     ("args", "error"),
     [
         (["--bogus"], "Unknown argument: --bogus"),
-        (["--only"], "--only takes go or cloud"),
-        (["--only", "python"], "--only takes go or cloud"),
+        (["--only"], "--only takes a comma-separated list of groups"),
+        (["--skip", "--upgrade"], "--skip takes a comma-separated list of groups"),
+        (["--only", ","], "--only takes a comma-separated list of groups"),
         (["--only", "go", "--cloud"], "--only and --cloud cannot be combined"),
+        (["--only", "go", "--skip", "ai"], "--only and --skip cannot be combined"),
+        (["--only", "go,python"], "Unknown group: python (there are: core shell "),
+        (["--skip", "fonts,Go"], "Unknown group: Go (there are: core shell "),
+        (["--skip", "ai,core"], "The core group cannot be skipped"),
     ],
-    ids=["unknown", "only-without-part", "only-unknown-part", "only-and-cloud"],
+    ids=[
+        "unknown",
+        "only-without-groups",
+        "skip-without-groups",
+        "only-a-comma",
+        "only-and-cloud",
+        "only-and-skip",
+        "only-unknown-group",
+        "skip-unknown-group",
+        "skip-core",
+    ],
 )
-def test_parse_args_rejects_bad_arguments(home, args, error):
-    result = run_install_sh('source "$1"; shift; parse_args "$@"', home, *args)
+def test_bad_arguments_are_rejected(home, args, error):
+    script = f'source "$1"\n{SELECT}\nshift; select_packages "$@"'
+    result = run_install_sh(script, home, *args)
     assert result.returncode == 2
     assert result.stdout == ""
-    assert result.stderr.startswith(f"Error: {error}\nUsage:")
+    assert result.stderr.startswith(f"Error: {error}")
+    assert "\nUsage: bash install.sh" in result.stderr
+
+
+DEFAULT_GROUPS = "core shell search data git editor go ai system fonts"
+
+
+@pytest.mark.parametrize(
+    ("args", "groups"),
+    [
+        ([], DEFAULT_GROUPS),
+        (["--cloud"], f"{DEFAULT_GROUPS} cloud"),
+        (["--skip", "ai,fonts"], "core shell search data git editor go system"),
+        (["--skip", "cloud"], DEFAULT_GROUPS),
+        (["--skip", "cloud", "--cloud"], DEFAULT_GROUPS),
+        # in the order of the catalog
+        (["--only", "cloud,git"], "git cloud"),
+        (["--only", "git, search", "--only", "data"], "search data git"),
+    ],
+)
+def test_select_groups(home, args, groups):
+    script = f'source "$1"\n{SELECT}\nshift; select_packages "$@"; echo ${{RUN_GROUPS}}'
+    result = run_install_sh(script, home, *args)
+    assert result.stdout == f"{groups}\n", result.stderr
+
+
+def test_only_adds_what_is_missing_of_the_core_group(home):
+    # The installer itself needs jq and uv on Ubuntu, e.g. for the GitHub releases of the git group
+    script = f"""
+source "$1"
+{SELECT}
+DETECTED_OS=Linux
+installed_sources() {{ printf '%s 1.0\\n' apt:git apt:make apt:curl; }}
+shift
+select_packages "$@"
+echo ${{RUN_SOURCES}}
+"""
+    result = run_install_sh(script, home, "--only", "git")
+    assert result.stdout.split() == ["direct:uv", "apt:jq", "apt:gh", "direct:delta", "apt:tig"], (
+        result.stderr
+    )
 
 
 # uname reports $2; /etc/os-release is the fixture file $3
@@ -442,24 +517,26 @@ def test_detect_os(tmp_path, home, os_name, os_release, expected, error):
 # Stubs replace downloads and sudo; PATH holds only the coreutils the checks need.
 # fzf, delta (say, apt's) and nvim exist as stub functions; eza, delta and starship count as
 # installed only when RELEASE_BIN_DIR has them. The latest release of every tool is v9.9.9.
-RELEASE_TOOLS_SCRIPT = """
+RELEASE_TOOLS_SCRIPT = f"""
 source "$1"
+{SELECT}
+DETECTED_OS=Linux
 PATH="$2"
 FZF_VERSION="$3"
 RELEASE_BIN_DIR="$4"
 NVIM_ROOT="$5"
 shift 5
 WORK_DIR=/nonexistent
-ubuntu_arch() { echo x; }
-mktemp() { echo "${WORK_DIR}"; }
-sudo() { :; }
-install_github_binary() { echo "install $3"; }
-github_release_asset() { RELEASE_TAG=v9.9.9; }
-github_latest_tag() { echo v9.9.9; }
-fzf() { echo "${FZF_VERSION} (stub)"; }
-delta() { :; }
-nvim() { echo "NVIM v0.12.1"; }
-parse_args "$@"
+ubuntu_arch() {{ echo x; }}
+mktemp() {{ echo "${{WORK_DIR}}"; }}
+sudo() {{ :; }}
+install_github_binary() {{ echo "install $3"; }}
+github_release_asset() {{ RELEASE_TAG=v9.9.9; }}
+github_latest_tag() {{ echo v9.9.9; }}
+fzf() {{ echo "${{FZF_VERSION}} (stub)"; }}
+delta() {{ :; }}
+nvim() {{ echo "NVIM v0.12.1"; }}
+select_packages "$@"
 install_release_tools_for_ubuntu
 install_neovim_for_ubuntu
 """
@@ -608,6 +685,13 @@ def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours
     assert result.stdout.splitlines() == lines, result.stderr
 
 
+def test_release_tools_leaves_out_skipped_groups(tmp_path, home, coreutils_path):
+    script = RELEASE_TOOLS_SCRIPT.replace("install_neovim_for_ubuntu\n", "")
+    args = [coreutils_path, "0", str(tmp_path), str(tmp_path), "--skip", "shell,git,editor"]
+    result = run_install_sh(script, home, *args)
+    assert result.stdout.splitlines() == ["install fzf", "install eza", "install yq"], result.stderr
+
+
 # uv is a stub executable that echoes its arguments; the Go tools build (install.py -t) fails
 # with GO_TOOLS_FAIL set and keeps running with GO_TOOLS_SLEEP set
 GO_TOOLS_SCRIPT = """
@@ -645,8 +729,6 @@ def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
     result = run_install_sh(script, home, uv_stub, *args)
     # the build's output waits for wait_go_tools, after install.py's other actions
     assert result.stdout.splitlines() == [
-        "uv python install --default",
-        "uv sync --locked --no-dev --inexact",
         STARTED,
         # install.py warns that --upgrade has no effect on these two
         "uv run --locked --no-dev install.py -d -g -y",
@@ -655,17 +737,25 @@ def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
     ], result.stderr
 
 
-@pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
-def test_run_go_tools_finds_uv_in_local_bin(home, args, flag):
-    # make go_upgrade may run in a shell without common.sh, which puts ~/.local/bin on PATH;
-    # load_env, which main calls first, makes up for that
+def test_run_go_tools_builds_in_the_foreground(home, uv_stub):
+    script = GO_TOOLS_SCRIPT + "setup_python\nrun_go_tools\n"
+    result = run_install_sh(script, home, uv_stub, "--upgrade")
+    assert result.stdout.splitlines() == [
+        "uv python install --default",
+        "uv sync --locked --no-dev --inexact",
+        "uv run --locked --no-dev install.py -t -y --upgrade",
+    ], result.stderr
+
+
+def test_load_env_finds_what_earlier_runs_installed_on_ubuntu(home):
+    # make go_upgrade may run in a shell without common.sh, which puts ~/.local/bin on PATH
     uv = home / ".local/bin/uv"
     uv.parent.mkdir(parents=True)
     uv.write_text(UV_STUB)
     uv.chmod(0o755)
-    script = 'source "$1"; shift; DETECTED_OS=Linux; load_env; parse_args "$@"; run_go_tools'
-    result = run_install_sh(script, home, *args)
-    assert result.stdout == f"uv run --locked --no-dev install.py -t -y{flag}\n", result.stderr
+    script = 'source "$1"; DETECTED_OS=Linux; load_env; command -v uv; echo "${PATH%%:*}"'
+    result = run_install_sh(script, home)
+    assert result.stdout.splitlines() == [str(uv), "/usr/local/go/bin"], result.stderr
 
 
 def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
@@ -700,111 +790,119 @@ stop_go_tools
     assert result.stdout.splitlines() == ["status=143"], result.stderr
 
 
-# brew prints its arguments and saves the Brewfile it reads from stdin to ~/Brewfile.<n>
-DARWIN_PKGS_SCRIPT = """
+# brew prints its arguments and saves the Brewfile it reads from stdin to ~/Brewfile
+DARWIN_PKGS_SCRIPT = f"""
 source "$1"
-cd "$(dirname "$1")"
+{SELECT}
 step="$2"
 shift 2
-load_brew_env() { :; }
-calls=0
-brew() {
+load_brew_env() {{ :; }}
+brew() {{
     if [ "$1" = list ]; then
-        [ "${BREW_CASKS:-}" = "$3" ]
+        [ "${{BREW_CASKS:-}}" = "$3" ]
         return
     fi
     echo "brew $*"
     if [[ "$*" == *--file=-* ]]; then
-        calls=$((calls + 1))
-        cat > "${HOME}/Brewfile.${calls}"
+        cat > "${{HOME}}/Brewfile"
     fi
-}
-parse_args "$@"
-"${step}"
+}}
+select_packages "$@"
+"${{step}}"
 """
-BREWFILE = (ROOT / "packages/Brewfile").read_text()
-BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
+
+
+def brewfile(name: str = "Brewfile", *, leave_out: tuple[str, ...] = ()) -> list[str]:
+    lines = (ROOT / "packages" / name).read_text().splitlines()
+    return [
+        line
+        for line in lines
+        if line.startswith(("tap ", "brew ", "cask ")) and line.split('"')[1] not in leave_out
+    ]
+
+
+BREW_BASICS = ("go", "uv", "zsh")
+BREWFILE_CLOUD = brewfile("Brewfile.cloud")
 # Without --upgrade: brew leaves a cask with an option like greedy out of its one batch
-BREWFILE_CLOUD_BATCHED = BREWFILE_CLOUD.replace('"gcloud-cli", greedy: true', '"gcloud-cli"')
+BREWFILE_CLOUD_BATCHED = [line.removesuffix(", greedy: true") for line in BREWFILE_CLOUD]
+BUNDLE = "brew bundle install --no-upgrade --file=-"
+BUNDLE_UPGRADE = ["brew update", "brew bundle install --upgrade --file=-"]
 
 
 @pytest.mark.parametrize(
-    ("args", "expected", "brewfile"),
+    ("step", "args", "expected", "lines"),
     [
-        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE),
-        (["--upgrade"], ["brew bundle install --upgrade --file=-"], BREWFILE),
         (
+            "install_pkgs_for_darwin",
             ["--cloud"],
-            ["brew bundle install --no-upgrade --file=-"],
-            BREWFILE + BREWFILE_CLOUD_BATCHED,
+            [BUNDLE],
+            brewfile(leave_out=BREW_BASICS) + BREWFILE_CLOUD_BATCHED,
         ),
         (
-            ["--upgrade", "--cloud"],
-            ["brew bundle install --upgrade --file=-"],
-            BREWFILE + BREWFILE_CLOUD,
+            "install_pkgs_for_darwin",
+            ["--cloud", "--upgrade"],
+            BUNDLE_UPGRADE,
+            brewfile(leave_out=BREW_BASICS) + BREWFILE_CLOUD,
+        ),
+        (
+            "install_pkgs_for_darwin",
+            ["--skip", "shell,search,editor,ai,system,fonts"],
+            [BUNDLE],
+            [f'brew "{name}"' for name in ("gh", "git", "git-delta", "gron", "jq", "tig", "yq")],
+        ),
+        # The tap comes with terraform, and nothing else
+        ("install_pkgs_for_darwin", ["--only", "cloud"], [BUNDLE], BREWFILE_CLOUD_BATCHED),
+        (
+            "install_brew_basics_for_darwin",
+            [],
+            [BUNDLE],
+            ['brew "go"', 'brew "uv"', 'brew "zsh"'],
+        ),
+        (
+            "install_brew_basics_for_darwin",
+            ["--upgrade", "--only", "go"],
+            BUNDLE_UPGRADE,
+            ['brew "go"'],
+        ),
+        (
+            "install_brew_basics_for_darwin",
+            ["--skip", "shell"],
+            [BUNDLE],
+            ['brew "go"', 'brew "uv"'],
         ),
     ],
-    ids=["install", "upgrade", "cloud-install", "cloud-upgrade"],
-)
-def test_install_pkgs_for_darwin_bundles_once(home, args, expected, brewfile):
-    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_pkgs_for_darwin", *args)
-    assert result.stdout.splitlines() == expected, result.stderr
-    assert (home / "Brewfile.1").read_text() == brewfile
-
-
-def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home):
-    result = run_install_sh(
-        DARWIN_PKGS_SCRIPT,
-        home,
-        "install_pkgs_for_darwin",
-        env={"BREW_CASKS": "claude-code"},
-    )
-    assert result.stdout.splitlines() == [
-        "Replacing the claude-code cask with claude-code@latest...",
-        "brew uninstall --cask claude-code",
-        "brew bundle install --no-upgrade --file=-",
-    ], result.stderr
-    assert 'cask "claude-code@latest"\n' in (home / "Brewfile.1").read_text()
-
-
-@pytest.mark.parametrize(
-    ("args", "expected"),
-    [
-        ([], ["brew bundle install --no-upgrade --file=-"]),
-        (["--upgrade"], ["brew update", "brew bundle install --upgrade --file=-"]),
+    ids=[
+        "cloud",
+        "cloud-upgrade",
+        "skip",
+        "only-cloud",
+        "basics",
+        "only-go-upgrade",
+        "basics-skip",
     ],
-    ids=["install", "upgrade"],
 )
-@pytest.mark.parametrize(
-    ("step", "brewfile"),
-    [
-        ("install_brew_basics_for_darwin", 'brew "go"\nbrew "uv"\nbrew "zsh"\n'),
-        ("install_go_for_darwin", 'brew "go"\n'),
-    ],
-    ids=["basics", "only-go"],
-)
-def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, step, brewfile):
+def test_brew_steps_bundle_the_packages_of_the_run(home, step, args, expected, lines):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, step, *args)
     assert result.stdout.splitlines() == expected, result.stderr
-    assert (home / "Brewfile.1").read_text() == brewfile
+    assert (home / "Brewfile").read_text().splitlines() == lines
 
 
-@pytest.mark.parametrize(
-    ("args", "expected", "brewfile"),
-    [
-        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE_CLOUD_BATCHED),
-        (
-            ["--upgrade"],
-            ["brew update", "brew bundle install --upgrade --file=-"],
-            BREWFILE_CLOUD,
-        ),
-    ],
-    ids=["install", "upgrade"],
-)
-def test_install_cloud_pkgs_for_darwin(home, args, expected, brewfile):
-    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_cloud_pkgs_for_darwin", *args)
-    assert result.stdout.splitlines() == expected, result.stderr
-    assert (home / "Brewfile.1").read_text() == brewfile
+def test_brew_updates_once_per_run(home):
+    script = DARWIN_PKGS_SCRIPT + "install_pkgs_for_darwin\n"
+    result = run_install_sh(script, home, "install_brew_basics_for_darwin", "--upgrade")
+    assert result.stdout.splitlines() == [*BUNDLE_UPGRADE, BUNDLE_UPGRADE[1]], result.stderr
+
+
+@pytest.mark.parametrize("args", [[], ["--skip", "ai"]], ids=["default", "skip-ai"])
+def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home, args):
+    env = {"BREW_CASKS": "claude-code"}
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_pkgs_for_darwin", *args, env=env)
+    replaced = [
+        "Replacing the claude-code cask with claude-code@latest...",
+        "brew uninstall --cask claude-code",
+    ]
+    assert result.stdout.splitlines() == [*([] if args else replaced), BUNDLE], result.stderr
+    assert ('cask "claude-code@latest"' in (home / "Brewfile").read_text()) is not args
 
 
 def test_brewfile_cloud_upgrades_gcloud():
@@ -813,17 +911,18 @@ def test_brewfile_cloud_upgrades_gcloud():
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it
-UBUNTU_PKGS_SCRIPT = """
+UBUNTU_PKGS_SCRIPT = f"""
 source "$1"
-cd "$(dirname "$1")"
-shift
-add_gh_apt_repo() { :; }
-add_cloud_apt_repos() { echo "cloud apt repos"; }
-sudo() { echo "sudo $*"; }
+{SELECT}
 DETECTED_OS=Linux
+step="$2"
+shift 2
+add_gh_apt_repo() {{ echo "gh apt repo"; }}
+add_cloud_apt_repos() {{ echo "cloud apt repos"; }}
+sudo() {{ echo "sudo $*"; }}
 load_env
-parse_args "$@"
-install_pkgs_for_ubuntu
+select_packages "$@"
+"${{step}}"
 """
 
 
@@ -848,36 +947,51 @@ def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, expe
     uv.chmod(0o755)
     env = {"GH_TOKEN": token} if token else None
 
-    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, *args, env=env)
+    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "install_pkgs_for_ubuntu", *args, env=env)
 
     flags = "-y" if args else "-y --no-upgrade"
     install = f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags}"
     assert result.stdout.splitlines() == [
-        "Installing apt packages for Ubuntu...",
-        "sudo apt-get update -y",
         f"{install} {' '.join(apt_packages())}",
         *expected_uv,
     ], result.stderr
 
 
-def test_install_pkgs_for_ubuntu_adds_the_cloud_repos_before_its_update(home):
-    # --cloud needs no second apt-get update
-    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "--cloud")
-    assert result.stdout.splitlines()[:3] == [
-        "Installing apt packages for Ubuntu...",
-        "cloud apt repos",
-        "sudo apt-get update -y",
+def test_install_pkgs_for_ubuntu_takes_only_the_groups_of_the_run(home):
+    result = run_install_sh(
+        UBUNTU_PKGS_SCRIPT, home, "install_pkgs_for_ubuntu", "--only", "search,system"
+    )
+    # uv belongs to the core group, which is already there
+    assert result.stdout.splitlines() == [
+        "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade"
+        " bat bind9-dnsutils btop fd-find netcat-openbsd openssl ripgrep tree zoxide"
     ], result.stderr
 
 
-UBUNTU_CLOUD_PKGS_SCRIPT = """
+@pytest.mark.parametrize(
+    ("args", "repos"),
+    [
+        ([], ["gh apt repo"]),
+        (["--cloud"], ["gh apt repo", "cloud apt repos"]),
+        (["--skip", "git"], []),
+        (["--only", "cloud"], ["cloud apt repos"]),
+    ],
+    ids=["default", "cloud", "skip-git", "only-cloud"],
+)
+def test_refresh_apt_updates_once_for_all_repos(home, args, repos):
+    result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "refresh_apt", *args)
+    assert result.stdout.splitlines() == [*repos, "sudo apt-get update -y"], result.stderr
+
+
+UBUNTU_CLOUD_PKGS_SCRIPT = f"""
 source "$1"
-cd "$(dirname "$1")"
+{SELECT}
+DETECTED_OS=Linux
 shift
-apt_suite() { echo S; }
-add_apt_repo() { echo "repo $1 $2 $3 | $4"; }
-sudo() { echo "sudo $*"; }
-parse_args "$@"
+apt_suite() {{ echo S; }}
+add_apt_repo() {{ echo "repo $1 $2 $3 | $4"; }}
+sudo() {{ echo "sudo $*"; }}
+select_packages --cloud "$@"
 add_cloud_apt_repos
 install_cloud_pkgs_for_ubuntu
 """
@@ -903,17 +1017,6 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
         # no apt-get update of its own: an earlier step ran it after adding the repos
         f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install {flags} {' '.join(packages)}",
     ], result.stderr
-
-
-def test_refresh_cloud_apt_repos_updates_after_adding_them(home):
-    script = """
-source "$1"
-add_cloud_apt_repos() { echo "cloud apt repos"; }
-sudo() { echo "sudo $*"; }
-refresh_cloud_apt_repos
-"""
-    result = run_install_sh(script, home)
-    assert result.stdout.splitlines() == ["cloud apt repos", "sudo apt-get update -y"]
 
 
 # The source line goes through `sudo tee > /dev/null`, so the stubs report on stderr
@@ -1166,116 +1269,143 @@ def test_link_debian_renamed_tools(tmp_path, home, tools, expected):
 
 
 # Prints the step functions in order, plus any that install.sh does not define
-PLAN_STEPS_SCRIPT = """
+PLAN_STEPS_SCRIPT = f"""
 source "$1"
+{SELECT}
 DETECTED_OS="$2"
 shift 2
-parse_args "$@"
+select_packages "$@"
 plan_steps
-for step in "${STEPS[@]%%|*}"; do
-    declare -F "${step}" > /dev/null || echo "undefined ${step}"
-    echo "${step}"
+for step in "${{STEPS[@]%%|*}}"; do
+    declare -F "${{step}}" > /dev/null || echo "undefined ${{step}}"
+    echo "${{step}}"
 done
 """
-# The login shell and the dotfiles come before the slow package steps
-UBUNTU_STEPS = [
-    "install_pkgs_for_ubuntu",
-    "change_default_shell_to_zsh",
-    "link_debian_renamed_tools",
-    "install_go_for_ubuntu",
-    "start_go_tools",
-    "link_dotfiles",
-    "install_release_tools_for_ubuntu",
-    "install_neovim_for_ubuntu",
-]
+CLOUD_STEPS = ["install_cloud_pkgs_for_ubuntu", "install_aws_cli_for_ubuntu"]
+
+
+def ubuntu_steps(*cloud: str) -> list[str]:
+    # The login shell and the dotfiles come before the slow package steps
+    return [
+        "refresh_apt",
+        "install_pkgs_for_ubuntu",
+        "change_default_shell_to_zsh",
+        "link_debian_renamed_tools",
+        "install_go_for_ubuntu",
+        "setup_python",
+        "start_go_tools",
+        "link_dotfiles",
+        "install_release_tools_for_ubuntu",
+        "install_neovim_for_ubuntu",
+        *cloud,
+        "install_fonts",
+        "wait_go_tools",
+    ]
+
+
 DARWIN_STEPS = [
     "install_brew_basics_for_darwin",
     "change_default_shell_to_zsh",
+    "setup_python",
     "start_go_tools",
     "link_dotfiles",
     "install_pkgs_for_darwin",
+    "wait_go_tools",
 ]
 
 
 @pytest.mark.parametrize(
-    ("os_name", "args", "os_steps"),
+    ("os_name", "args", "steps"),
     [
-        ("Darwin", [], DARWIN_STEPS),
         ("Darwin", ["--cloud"], DARWIN_STEPS),
-        ("Linux", ["--upgrade"], [*UBUNTU_STEPS, "install_fonts"]),
+        ("Linux", ["--upgrade"], ubuntu_steps()),
+        ("Linux", ["--cloud"], ubuntu_steps(*CLOUD_STEPS)),
+        (
+            "Darwin",
+            ["--skip", "shell,go"],
+            ["install_brew_basics_for_darwin", "setup_python", "install_pkgs_for_darwin"],
+        ),
         (
             "Linux",
-            ["--cloud"],
+            ["--skip", "shell,go,fonts,editor,search"],
             [
-                *UBUNTU_STEPS,
-                "install_cloud_pkgs_for_ubuntu",
-                "install_aws_cli_for_ubuntu",
-                "install_fonts",
+                "refresh_apt",
+                "install_pkgs_for_ubuntu",
+                "setup_python",
+                "install_release_tools_for_ubuntu",
             ],
         ),
+        # Nothing runs next to the Go tools, so they build in the foreground
+        (
+            "Darwin",
+            ["--only", "go"],
+            ["install_brew_basics_for_darwin", "setup_python", "run_go_tools"],
+        ),
+        ("Linux", ["--only", "go"], ["install_go_for_ubuntu", "setup_python", "run_go_tools"]),
+        ("Darwin", ["--only", "cloud"], ["install_pkgs_for_darwin"]),
+        ("Linux", ["--only", "cloud"], ["refresh_apt", *CLOUD_STEPS]),
+        (
+            "Darwin",
+            ["--only", "shell"],
+            [
+                "install_brew_basics_for_darwin",
+                "change_default_shell_to_zsh",
+                "setup_python",
+                "link_dotfiles",
+                "install_pkgs_for_darwin",
+            ],
+        ),
+        (
+            "Linux",
+            ["--only", "fonts"],
+            ["refresh_apt", "install_pkgs_for_ubuntu", "setup_python", "install_fonts"],
+        ),
+        # Homebrew installs them, without install.py
+        ("Darwin", ["--only", "fonts"], ["install_pkgs_for_darwin"]),
     ],
-    ids=["darwin", "darwin-cloud", "linux", "linux-cloud"],
+    ids=lambda value: "-".join(value) if value and value[0].startswith("--") else "",
 )
-def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_steps):
+def test_plan_steps_leaves_out_what_has_nothing_to_do(home, os_name, args, steps):
     result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, *args)
-    assert result.stdout.splitlines() == [*os_steps, "wait_go_tools"], result.stderr
-
-
-@pytest.mark.parametrize(
-    ("os_name", "only", "steps"),
-    [
-        ("Darwin", "go", ["install_go_for_darwin", "run_go_tools"]),
-        ("Linux", "go", ["install_go_for_ubuntu", "run_go_tools"]),
-        ("Darwin", "cloud", ["install_cloud_pkgs_for_darwin"]),
-        (
-            "Linux",
-            "cloud",
-            [
-                "refresh_cloud_apt_repos",
-                "install_cloud_pkgs_for_ubuntu",
-                "install_aws_cli_for_ubuntu",
-            ],
-        ),
-    ],
-)
-def test_plan_steps_only_runs_that_part(home, os_name, only, steps):
-    result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, "--upgrade", "--only", only)
     assert result.stdout.splitlines() == steps, result.stderr
 
 
 # uname -r reports kernel $3; $4 has the lines of installed_sources (there, not installed:
 # read_versions has a local of that name)
-SHOW_PACKAGES_SCRIPT = """
+SHOW_PACKAGES_SCRIPT = f"""
 source "$1"
-cd "$(dirname "$1")"
+{SELECT}
 DETECTED_OS="$2"
 kernel="$3"
 there="$4"
 shift 4
-uname() { echo "${kernel}"; }
-installed_sources() { echo "${there}"; }
-parse_args "$@"
-read_catalog
-read_versions
+uname() {{ echo "${{kernel}}"; }}
+if [[ "${{there}}" != all ]]; then installed_sources() {{ echo "${{there}}"; }}; fi
+select_packages "$@"
 show_packages
 """
 KERNEL = "6.8.0-31-generic"
 WSL_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
 
 
-def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
-    """The groups in the output of show_packages, and whether each "name version" is installed."""
-    items = {}
-    groups = []
+def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
+    """What show_packages printed: the groups, whether each "name version" is installed, and the
+    groups that are not in this run."""
+    header, *lines = output.splitlines()
+    assert header == "    Packages (+ is not installed yet):"
+    left_out = "    Not in this run: "
+    rest = lines.pop().removeprefix(left_out) if lines[-1].startswith(left_out) else ""
+    groups, items = [], {}
     for line in lines:
         if item := re.fullmatch(r" {6}([ +]) (\S.*?) {2,}\S.*", line):
             # neither an item nor a group heading comes twice
             assert item[2] not in items
             items[item[2]] = item[1] == " "
         else:
-            groups.append(line.strip())
-            assert line.startswith(" " * 6) and groups.count(groups[-1]) == 1
-    return groups, items
+            group = re.fullmatch(r" {6}\S.* \[(\w+)\]", line)[1]
+            assert group not in groups
+            groups.append(group)
+    return groups, items, rest
 
 
 @pytest.mark.parametrize(
@@ -1303,12 +1433,13 @@ def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
 )
 def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown, hidden):
     result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, kernel, "", *args)
-    header, *lines = result.stdout.splitlines()
-    assert header == "    Packages (+ is not installed yet):", result.stderr
-    groups, items = read_list(lines)
+    groups, items, left_out = read_list(result.stdout)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
-    assert ("Cloud CLIs" in groups) is ("--cloud" in args)
+    # Ubuntu gets no AI assistants
+    expected = [id for id in DEFAULT_GROUPS.split() if os_name == "Darwin" or id != "ai"]
+    assert groups == expected + ["cloud"] * ("--cloud" in args)
+    assert left_out == ("" if "--cloud" in args else "cloud")
     assert not any(items.values())
 
 
@@ -1321,15 +1452,22 @@ def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown
     ],
 )
 def test_show_packages_only_lists_that_part(home, os_name, only, items):
-    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, KERNEL, "", "--only", only)
-    assert list(read_list(result.stdout.splitlines()[1:])[1]) == items, result.stderr
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, KERNEL, "all", "--only", only)
+    assert read_list(result.stdout) == ([only], {f"{item} 1.0": True for item in items}, "")
+
+
+def test_show_packages_names_the_groups_left_out(home):
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, "Darwin", "", "all", "--skip", "ai,go")
+    groups, _, left_out = read_list(result.stdout)
+    assert " ".join(groups) == "core shell search data git editor system fonts", result.stderr
+    assert left_out == "go ai cloud"
 
 
 def test_show_packages_marks_what_is_missing_and_shows_versions(home):
     # brew lists the tap's terraform by its short name; "-" stands for no version
     installed = "dotfiles:all -\nbrew:fd 10.5.2\nbrew:terraform 1.15.3\ncask:azure-cli-x 1"
     result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, "Darwin", "", installed, "--cloud")
-    items = read_list(result.stdout.splitlines()[1:])[1]
+    items = read_list(result.stdout)[1]
     assert [item for item, there in items.items() if there] == [
         "dotfiles",
         "fd 10.5.2",
@@ -1487,7 +1625,7 @@ main "$@"
     "args", [["--list"], [], ["--upgrade"]], ids=["list", "install", "upgrade"]
 )
 def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
-    path = tool_path(tmp_path, "dirname", "mktemp", "rm")
+    path = tool_path(tmp_path, "cat", "dirname", "mktemp", "rm")
     result = run_install_sh(MAIN_SCRIPT, home, path, *args)
     assert result.returncode == 0, result.stderr
     heading, packages, *rest = result.stdout.splitlines()
@@ -1496,11 +1634,11 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
     if args == ["--list"]:
         assert heading == "==> App-env-installer: what gets installed on macOS"
         # the list is all there is: no step ran
-        assert all(line.startswith("      ") for line in rest)
+        assert rest[-1] == "    Not in this run: cloud"
     else:
         mode = "upgrade" if args else "install"
         assert heading == f"==> App-env-installer: {mode} on macOS"
-        changes = rest.index("steps: 6") + 1
+        changes = rest.index("steps: 7") + 1
         assert rest[changes : changes + 3] == ["", "    Installed (1):", "      fd 10.5.2"]
 
 

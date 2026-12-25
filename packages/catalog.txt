@@ -1,19 +1,29 @@
-# What install.sh and install.ps1 print before they install anything, and with --list / -List.
-# This file only describes: the package lists next to it and config.yaml decide what gets
-# installed. A test checks that each of their entries is in here exactly once.
+# What install.sh and install.ps1 install, by group. They print it before they install anything and
+# with --list / -List, and --only and --skip take its groups. The package lists next to this file
+# and config.yaml name the packages; a test checks that each of them is in here exactly once.
 #
-# [Group]
+# [group] Title | "optional" when the group is only installed on request
 # name | what it is for | source:id ...
 #
-# An item is shown on the OSes that one of its sources belongs to:
+# An item exists on the OSes that one of its sources belongs to:
 #   macOS    brew, cask (Brewfile, Brewfile.cloud)
 #   Ubuntu   apt (apt-packages.txt, apt-cloud-packages.txt), direct (downloaded by install.sh)
 #   Windows  winget (winget-packages.json, winget-cloud-packages.json), pwsh (PowerShell modules)
 #   all      go (go_tools), dotfiles
 #   some     font (nerd_fonts: Ubuntu and Windows), repo (dst of git_repos: macOS and Ubuntu)
-# The Cloud CLIs group needs --cloud. ASCII only: Windows PowerShell 5.1 misreads anything else.
+# Its first source on an OS is the one whose version is shown. ASCII only: Windows PowerShell 5.1
+# misreads anything else.
 
-[Shell and terminal]
+# What the installers and the make targets need themselves, so it is always installed
+[core] Basics
+git              | Version control                                      | brew:git apt:git winget:Git.Git
+uv               | Installs Python and runs install.py                  | brew:uv direct:uv winget:astral-sh.uv
+jq               | Query and edit JSON                                  | brew:jq apt:jq winget:jqlang.jq
+make             | Run this repo's make commands                        | apt:make winget:ezwinports.make
+curl             | Download files                                       | apt:curl
+PowerShell 7     | Shell that the Windows profile is written for        | winget:Microsoft.PowerShell
+
+[shell] Shell and terminal
 dotfiles         | Shell, git and editor settings from this repo        | dotfiles:all
 zsh              | Default shell, set up by the dotfiles                | brew:zsh apt:zsh
 oh-my-zsh        | Plugins and completions for zsh                      | repo:.oh-my-zsh
@@ -24,7 +34,7 @@ direnv           | Load environment variables per directory             | brew:d
 Windows Terminal | Terminal app with tabs and icon fonts                | winget:Microsoft.WindowsTerminal
 PSFzf            | fzf keys (Ctrl-T, Ctrl-R) for PowerShell             | pwsh:PSFzf
 
-[Search and files]
+[search] Search and files
 fd               | Find files by name (replaces find)                   | brew:fd apt:fd-find winget:sharkdp.fd
 ripgrep          | Search text in files with rg (replaces grep)         | brew:ripgrep apt:ripgrep winget:BurntSushi.ripgrep.MSVC
 fzf              | Fuzzy search for files and shell history             | brew:fzf direct:fzf winget:junegunn.fzf
@@ -33,51 +43,45 @@ eza              | List files with colors and icons (replaces ls)       | brew:e
 bat              | Show files with highlighting (replaces cat)          | brew:bat apt:bat winget:sharkdp.bat
 tree             | Show a directory as a tree                           | brew:tree apt:tree
 
-[Text and data]
-jq               | Query and edit JSON                                  | brew:jq apt:jq winget:jqlang.jq
+[data] JSON and YAML
 gron             | Turn JSON into lines that grep can search            | brew:gron apt:gron
 yq               | Query and edit YAML                                  | brew:yq direct:yq winget:MikeFarah.yq
 
-[Git]
-git              | Version control                                      | brew:git apt:git winget:Git.Git
+[git] Git
 gh               | GitHub pull requests, issues and CI                  | brew:gh apt:gh winget:GitHub.cli
 delta            | Readable, highlighted git diffs                      | brew:git-delta direct:delta winget:dandavison.delta
 tig              | Browse git history in the terminal                   | brew:tig apt:tig
 
-[Editor and code checks]
+[editor] Editor and code checks
 neovim           | Text editor (replaces vim)                           | brew:neovim direct:nvim winget:Neovim.Neovim
 shellcheck       | Find bugs in shell scripts                           | brew:shellcheck apt:shellcheck winget:koalaman.shellcheck
 shfmt            | Format shell scripts                                 | brew:shfmt apt:shfmt winget:mvdan.shfmt
 actionlint       | Check GitHub Actions workflows                       | brew:actionlint direct:actionlint winget:rhysd.actionlint
 PSScriptAnalyzer | Find problems in PowerShell scripts                  | pwsh:PSScriptAnalyzer
 
-[Go]
-go               | Go language; builds every Go tool in this list       | brew:go direct:go winget:GoLang.Go
+[go] Go
+go               | Go language; builds the Go tools below               | brew:go direct:go winget:GoLang.Go
 gopls            | Go code completion and navigation for editors        | go:golang.org/x/tools/gopls
 goimports        | Format Go code and fix its imports                   | go:golang.org/x/tools/cmd/goimports
 dlv              | Go debugger                                          | go:github.com/go-delve/delve/cmd/dlv
 
-[AI assistants]
+[ai] AI assistants
 Claude Desktop   | Claude desktop app                                   | cask:claude
 Claude Code      | Claude coding agent in the terminal                  | cask:claude-code@latest winget:Anthropic.ClaudeCode
 Copilot CLI      | GitHub Copilot in the terminal                       | cask:copilot-cli winget:GitHub.Copilot
 
-[System and network]
+[system] System and network
 btop             | Watch CPU, memory and processes (replaces top)       | brew:btop apt:btop
-make             | Run this repo's make commands                        | apt:make winget:ezwinports.make
-curl             | Download files                                       | apt:curl
 dig              | Look up DNS records                                  | apt:bind9-dnsutils
 nc               | Test network connections                             | apt:netcat-openbsd
 openssl          | Certificates and encryption                          | apt:openssl winget:ShiningLight.OpenSSL.Light
-fontconfig       | Registers installed fonts                            | apt:fontconfig
-uv               | Installs Python and runs install.py                  | brew:uv direct:uv winget:astral-sh.uv
-PowerShell 7     | Shell that the Windows profile is written for        | winget:Microsoft.PowerShell
 
-[Fonts]
+[fonts] Fonts
 Meslo            | Terminal font with the prompt's icons                | cask:font-meslo-lg-nerd-font font:Meslo
 Mononoki         | Terminal font with the prompt's icons                | cask:font-mononoki-nerd-font font:Mononoki
+fontconfig       | Registers installed fonts                            | apt:fontconfig
 
-[Cloud CLIs]
+[cloud] Cloud CLIs | optional
 aws              | Amazon Web Services                                  | brew:awscli direct:aws apt:unzip winget:Amazon.AWSCLI
 az               | Microsoft Azure                                      | cask:azure-cli apt:azure-cli winget:Microsoft.AzureCLI
 gcloud           | Google Cloud                                         | cask:gcloud-cli apt:google-cloud-cli winget:Google.CloudSDK
