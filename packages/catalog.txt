@@ -21,16 +21,16 @@ bash-completion  | Tab completion for bash                              | brew:b
 starship         | Prompt with git branch and tool versions             | brew:starship direct:starship winget:Starship.Starship
 tmux             | Split terminals that survive a disconnect            | brew:tmux apt:tmux
 direnv           | Load environment variables per directory             | brew:direnv apt:direnv
-Windows Terminal | Terminal app with tabs and Nerd Font support         | winget:Microsoft.WindowsTerminal
-PSFzf            | fzf key bindings (Ctrl-T, Ctrl-R) for PowerShell     | pwsh:PSFzf
+Windows Terminal | Terminal app with tabs and icon fonts                | winget:Microsoft.WindowsTerminal
+PSFzf            | fzf keys (Ctrl-T, Ctrl-R) for PowerShell             | pwsh:PSFzf
 
 [Search and files]
 fd               | Find files by name (replaces find)                   | brew:fd apt:fd-find winget:sharkdp.fd
-ripgrep          | Search text in files with rg (replaces grep -r)      | brew:ripgrep apt:ripgrep winget:BurntSushi.ripgrep.MSVC
+ripgrep          | Search text in files with rg (replaces grep)         | brew:ripgrep apt:ripgrep winget:BurntSushi.ripgrep.MSVC
 fzf              | Fuzzy search for files and shell history             | brew:fzf direct:fzf winget:junegunn.fzf
-zoxide           | Jump to directories you use often (replaces cd)      | brew:zoxide apt:zoxide winget:ajeetdsouza.zoxide
+zoxide           | Jump to a directory by name (replaces cd)            | brew:zoxide apt:zoxide winget:ajeetdsouza.zoxide
 eza              | List files with colors and icons (replaces ls)       | brew:eza direct:eza winget:eza-community.eza
-bat              | Show files with syntax highlighting (replaces cat)   | brew:bat apt:bat winget:sharkdp.bat
+bat              | Show files with highlighting (replaces cat)          | brew:bat apt:bat winget:sharkdp.bat
 tree             | Show a directory as a tree                           | brew:tree apt:tree
 
 [Text and data]

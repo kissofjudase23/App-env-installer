@@ -310,6 +310,19 @@ def test_install_ps1_help_prints_usage_only(home):
     assert "==>" not in result.stdout
 
 
+def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
+    """The groups in the output of Show-Package, and whether each "name version" is installed."""
+    items = {}
+    groups = []
+    for line in lines:
+        if item := re.fullmatch(r" {6}([ +]) (\S.*?) {2,}\S.*", line):
+            items[item[2]] = item[1] == " "
+        else:
+            groups.append(line.strip())
+            assert line.startswith(" " * 6)
+    return groups, items
+
+
 @pytest.mark.parametrize(
     ("flags", "shown", "hidden"),
     [
@@ -319,18 +332,18 @@ def test_install_ps1_help_prints_usage_only(home):
     ids=["default", "cloud"],
 )
 def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hidden):
-    # No PATH: -List must not reach winget or anything else
+    # No PATH, so no winget and no go: the list still works, with nothing marked as installed
     result = run_pwsh(f". '{INSTALL_PS1}'; Main -List {flags} 6>&1", home, path="")
     heading, packages, *lines = result.stdout.splitlines()
     assert heading == "==> App-env-installer: what gets installed on Windows", result.stderr
-    assert packages == "    Packages:"
-    # items are indented by 8, their groups by 6; nothing else follows
-    assert all(line.startswith("      ") for line in lines)
-    items = [line[8:].split("  ")[0] for line in lines if line.startswith(" " * 8)]
+    assert packages == "    Packages (+ is not installed yet):"
+    # nothing but groups and items follows
+    groups, items = read_list(lines)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
-    assert ("      Cloud CLIs" in lines) is (flags == "-Cloud")
-    assert "        fd                Find files by name (replaces find)" in lines
+    assert ("Cloud CLIs" in groups) is (flags == "-Cloud")
+    assert "      + fd                        Find files by name (replaces find)" in lines
+    assert not any(items.values())
 
 
 @pytest.mark.parametrize(
@@ -341,15 +354,98 @@ def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hi
     ],
 )
 def test_install_ps1_list_only_shows_that_part(home, only, items):
-    result = run_pwsh(f". '{INSTALL_PS1}'; Show-Package -Only {only} 6>&1", home, path="")
-    lines = [line[8:] for line in result.stdout.splitlines() if line.startswith(" " * 8)]
-    assert [line.split("  ")[0] for line in lines] == items, result.stderr
+    result = run_pwsh(f". '{INSTALL_PS1}'; Main -List -Only {only} 6>&1", home, path="")
+    assert list(read_list(result.stdout.splitlines()[2:])[1]) == items, result.stderr
+
+
+# winget writes the export file as it does on Windows; go knows only the GOPATH of the temp home
+VERSIONS_SCRIPT = """
+. '{install}'
+function winget {{
+    $file = $args[[array]::IndexOf($args, '--output') + 1]
+    Set-Content $file (@{{ Sources = @(@{{ Packages = @(
+        @{{ PackageIdentifier = 'sharkdp.fd'; Version = '10.5.2' }},
+        @{{ PackageIdentifier = 'Google.CloudSDK' }},
+        @{{ PackageIdentifier = 'Some.Other'; Version = '1.0' }}) }}) }} | ConvertTo-Json -Depth 5)
+    'some output'
+}}
+function go {{
+    switch ("$args") {{
+        'env GOBIN' {{ '' }}
+        'env GOPATH' {{ "$HOME/go" }}
+        "version -m $(Join-Path $HOME 'go/bin')" {{
+            'C:\\go\\bin\\goimports.exe: go1.27.5'
+            "`tpath`tgolang.org/x/tools/cmd/goimports"
+            "`tmod`tgolang.org/x/tools`tv0.54.0`th1:x="
+        }}
+    }}
+}}
+$versions = Get-InstalledVersion (Get-Catalog)
+$versions.Keys | Sort-Object | ForEach-Object {{ "$_ $($versions[$_])" }}
+"""
+
+
+def test_install_ps1_reads_installed_versions(home):
+    (home / ".gitconfig").write_text("# Managed by App-env-installer; edit x instead\n")
+    result = run_pwsh(VERSIONS_SCRIPT.format(install=INSTALL_PS1), home)
+    assert result.stdout.splitlines() == [
+        "dotfiles:all -",
+        "go:golang.org/x/tools/cmd/goimports 0.54.0",
+        # winget cannot tell gcloud's version
+        "winget:Google.CloudSDK -",
+        "winget:sharkdp.fd 10.5.2",
+    ], result.stderr
+
+
+CHANGES_SCRIPT = """
+. '{install}'
+$packages = 'kept', 'new', 'upgraded', 'removed', 'dotfiles', 'missing' |
+    ForEach-Object {{ @{{ Name = $_; Source = $_ }} }}
+$after = @{{ kept = '1.0'; new = '2.0'; upgraded = '3.1'; dotfiles = '-' }}
+Show-Change $packages -Before {before} -After $after 6>&1
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        (
+            "@{ kept = '1.0'; upgraded = '3.0'; removed = '4.0' }",
+            [
+                "    Installed (2):",
+                "      new 2.0, dotfiles",
+                "    Upgraded (1):",
+                "      upgraded 3.0 -> 3.1",
+            ],
+        ),
+        (
+            "@{ kept = '1.0'; new = '2.0'; upgraded = '3.1'; dotfiles = '-' }",
+            ["    No package was installed or upgraded."],
+        ),
+    ],
+    ids=["changes", "none"],
+)
+def test_install_ps1_shows_what_changed(home, before, expected):
+    result = run_pwsh(CHANGES_SCRIPT.format(install=INSTALL_PS1, before=before), home)
+    assert result.stdout.splitlines() == ["", *expected], result.stderr
+
+
+def test_install_ps1_write_list_wraps_at_80_columns(home):
+    items = [f"package-{i} 1.2.{i}" for i in range(20)]
+    result = run_pwsh(f". '{INSTALL_PS1}'; Write-List @({ps_list(items)}) 6>&1", home)
+    lines = result.stdout.splitlines()
+    assert len(lines) > 1 and all(len(line) <= 80 for line in lines), result.stderr
+    assert " ".join(line.strip() for line in lines) == ", ".join(items)
 
 
 MAIN_SCRIPT = """
 . '{install}'
 function Assert-Windows {{ }}
-function Invoke-Step($Steps) {{ Write-Host "steps: $($Steps.Count)" }}
+$ran = $false
+function Get-InstalledVersion {{
+    if ($ran) {{ @{{ 'winget:sharkdp.fd' = '10.5.2' }} }} else {{ @{{ }} }}
+}}
+function Invoke-Step($Steps) {{ Write-Host "steps: $($Steps.Count)"; $script:ran = $true }}
 Main {flags} 6>&1
 """
 
@@ -358,10 +454,13 @@ Main {flags} 6>&1
 def test_install_ps1_shows_the_packages_before_the_steps(home, flags, mode):
     result = run_pwsh(MAIN_SCRIPT.format(install=INSTALL_PS1, flags=flags), home)
     lines = result.stdout.splitlines()
-    assert lines[:2] == [f"==> App-env-installer: {mode} on Windows", "    Packages:"], (
-        result.stderr
-    )
-    assert lines.index("      Fonts") < lines.index("steps: 8")
+    assert lines[:2] == [
+        f"==> App-env-installer: {mode} on Windows",
+        "    Packages (+ is not installed yet):",
+    ], result.stderr
+    steps = lines.index("steps: 8")
+    assert lines.index("      Fonts") < steps
+    assert lines[steps + 1 : steps + 4] == ["", "    Installed (1):", "      fd 10.5.2"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="checks the refusal outside Windows")

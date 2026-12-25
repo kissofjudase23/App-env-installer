@@ -657,12 +657,13 @@ def test_go_tools_build_in_the_background(home, uv_stub, args, flag):
 
 @pytest.mark.parametrize(("args", "flag"), [([], ""), (["--upgrade"], " --upgrade")])
 def test_run_go_tools_finds_uv_in_local_bin(home, args, flag):
-    # make go_upgrade may run in a shell without common.sh, which puts ~/.local/bin on PATH
+    # make go_upgrade may run in a shell without common.sh, which puts ~/.local/bin on PATH;
+    # load_env, which main calls first, makes up for that
     uv = home / ".local/bin/uv"
     uv.parent.mkdir(parents=True)
     uv.write_text(UV_STUB)
     uv.chmod(0o755)
-    script = 'source "$1"; shift; parse_args "$@"; run_go_tools'
+    script = 'source "$1"; shift; DETECTED_OS=Linux; load_env; parse_args "$@"; run_go_tools'
     result = run_install_sh(script, home, *args)
     assert result.stdout == f"uv run --locked --no-dev install.py -t -y{flag}\n", result.stderr
 
@@ -819,6 +820,8 @@ shift
 add_gh_apt_repo() { :; }
 add_cloud_apt_repos() { echo "cloud apt repos"; }
 sudo() { echo "sudo $*"; }
+DETECTED_OS=Linux
+load_env
 parse_args "$@"
 install_pkgs_for_ubuntu
 """
@@ -1240,19 +1243,39 @@ def test_plan_steps_only_runs_that_part(home, os_name, only, steps):
     assert result.stdout.splitlines() == steps, result.stderr
 
 
-# uname -r reports kernel $3
+# uname -r reports kernel $3; $4 has the lines of installed_sources (there, not installed:
+# read_versions has a local of that name)
 SHOW_PACKAGES_SCRIPT = """
 source "$1"
 cd "$(dirname "$1")"
 DETECTED_OS="$2"
 kernel="$3"
-shift 3
+there="$4"
+shift 4
 uname() { echo "${kernel}"; }
+installed_sources() { echo "${there}"; }
 parse_args "$@"
+read_catalog
+read_versions
 show_packages
 """
 KERNEL = "6.8.0-31-generic"
 WSL_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
+
+
+def read_list(lines: list[str]) -> tuple[list[str], dict[str, bool]]:
+    """The groups in the output of show_packages, and whether each "name version" is installed."""
+    items = {}
+    groups = []
+    for line in lines:
+        if item := re.fullmatch(r" {6}([ +]) (\S.*?) {2,}\S.*", line):
+            # neither an item nor a group heading comes twice
+            assert item[2] not in items
+            items[item[2]] = item[1] == " "
+        else:
+            groups.append(line.strip())
+            assert line.startswith(" " * 6) and groups.count(groups[-1]) == 1
+    return groups, items
 
 
 @pytest.mark.parametrize(
@@ -1279,18 +1302,14 @@ WSL_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
     ids=["darwin", "darwin-cloud", "linux", "wsl-cloud"],
 )
 def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown, hidden):
-    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, kernel, *args)
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, kernel, "", *args)
     header, *lines = result.stdout.splitlines()
-    assert header == "    Packages:", result.stderr
-    # items are indented by 8, their groups by 6
-    items = [line[8:].split("  ")[0] for line in lines if line.startswith(" " * 8)]
-    groups = [line.strip() for line in lines if not line.startswith(" " * 8)]
+    assert header == "    Packages (+ is not installed yet):", result.stderr
+    groups, items = read_list(lines)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
     assert ("Cloud CLIs" in groups) is ("--cloud" in args)
-    # neither an item nor a group heading comes twice
-    assert len(set(items)) == len(items)
-    assert len(set(groups)) == len(groups)
+    assert not any(items.values())
 
 
 @pytest.mark.parametrize("os_name", ["Darwin", "Linux"])
@@ -1302,9 +1321,153 @@ def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown
     ],
 )
 def test_show_packages_only_lists_that_part(home, os_name, only, items):
-    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, KERNEL, "--only", only)
-    lines = [line[8:] for line in result.stdout.splitlines() if line.startswith(" " * 8)]
-    assert [line.split("  ")[0] for line in lines] == items, result.stderr
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, KERNEL, "", "--only", only)
+    assert list(read_list(result.stdout.splitlines()[1:])[1]) == items, result.stderr
+
+
+def test_show_packages_marks_what_is_missing_and_shows_versions(home):
+    # brew lists the tap's terraform by its short name; "-" stands for no version
+    installed = "dotfiles:all -\nbrew:fd 10.5.2\nbrew:terraform 1.15.3\ncask:azure-cli-x 1"
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, "Darwin", "", installed, "--cloud")
+    items = read_list(result.stdout.splitlines()[1:])[1]
+    assert [item for item, there in items.items() if there] == [
+        "dotfiles",
+        "fd 10.5.2",
+        "terraform 1.15.3",
+    ], result.stderr
+    assert {"zsh", "ripgrep", "az"} <= set(items)
+
+
+# What brew, dpkg-query and go print for the packages in question; the Go bin directory follows
+# from the first GOPATH entry
+INSTALLED_SOURCES_SCRIPT = """
+source "$1"
+cd "$(dirname "$1")"
+DETECTED_OS="$2"
+RELEASE_BIN_DIR="$3"
+PATH="$3:${PATH}"
+brew() {
+    case "$*" in
+        "list --formula --versions") printf 'bash-completion 1.3_3\\nfd 10.4.0 10.5.2\\n' ;;
+        "list --cask --versions") printf 'claude 20.3155.1,36341367\\n' ;;
+    esac
+}
+dpkg-query() {
+    [[ " $* " == *" fd-find "* ]] || return 1
+    printf 'installed apt:%s\\n' "git 1:2.43.0-1ubuntu7.3" "bat 0.24.0+ds-1"
+    # removed, but its configuration files are still there
+    echo "config-files apt:tig 2.5.8-1"
+    return 1
+}
+go() {
+    case "$*" in
+        "env GOVERSION") echo go1.27.5 ;;
+        "env GOBIN") echo ;;
+        "env GOPATH") echo /first:/second ;;
+        "version -m /first/bin")
+            echo "/first/bin/goimports: go1.27.5"
+            printf '\\tpath\\t%s\\n' golang.org/x/tools/cmd/goimports
+            printf '\\tmod\\t%s\\t%s\\t%s\\n' golang.org/x/tools v0.54.0 h1:x= ;;
+    esac
+}
+read_catalog
+installed_sources
+"""
+
+
+@pytest.mark.parametrize(
+    ("os_name", "expected"),
+    [
+        ("Darwin", ["brew:bash-completion 1.3", "brew:fd 10.5.2", "cask:claude 20.3155.1"]),
+        (
+            "Linux",
+            [
+                "font:Meslo 3.5.1",
+                "direct:fzf 0.76.0",
+                "direct:eza -",
+                "direct:go 1.27.5",
+                "apt:git 2.43.0",
+                "apt:bat 0.24.0",
+            ],
+        ),
+    ],
+)
+def test_installed_sources(tmp_path, home, os_name, expected):
+    release_bin = tmp_path / "release-bin"
+    release_bin.mkdir()
+    # eza's --version is no x.y.z here
+    for name, output in {"fzf": "0.76.0 (abc)", "eza": "unknown"}.items():
+        (release_bin / name).write_text(f"#!/bin/sh\necho '{output}'\n")
+        (release_bin / name).chmod(0o755)
+    font = home / ".local/share/fonts/NerdFonts/Meslo"
+    font.mkdir(parents=True)
+    (font / ".release").write_text("v3.5.1\n")
+    (home / ".oh-my-zsh/.git").mkdir(parents=True)
+
+    result = run_install_sh(INSTALLED_SOURCES_SCRIPT, home, os_name, str(release_bin))
+
+    installed = set(result.stdout.splitlines())
+    everywhere = {
+        "dotfiles:all -",
+        "repo:.oh-my-zsh -",
+        "go:golang.org/x/tools/cmd/goimports 0.54.0",
+    }
+    # nvim and uv count wherever they are on PATH, so they depend on this machine
+    installed = {line for line in installed if not line.startswith(("direct:nvim", "direct:uv"))}
+    assert installed == {*expected, *everywhere}, result.stderr
+
+
+def test_read_versions_survives_a_failing_lookup(home):
+    script = """
+set -Eeuo pipefail
+source "$1"
+cd "$(dirname "$1")"
+DETECTED_OS=Darwin
+installed_sources() { echo "brew:fd 10.5.2"; nosuchcommand; echo "brew:bat ${unset_variable}"; }
+read_catalog
+read_versions
+echo "${#ITEM_VERSIONS[@]} of ${#ITEM_NAMES[@]}: ${ITEM_VERSIONS[*]}"
+"""
+    result = run_install_sh(script, home)
+    assert re.fullmatch(r"(\d+) of \1: +10\.5\.2 +\n", result.stdout), result.stderr
+
+
+PRINT_CHANGES_SCRIPT = """
+source "$1"
+shift
+ITEM_NAMES=(kept new upgraded removed dotfiles missing)
+read_versions() { ITEM_VERSIONS=(1.0 2.0 3.1 "" - ""); }
+print_changes "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        (
+            ["1.0", "", "3.0", "4.0", "", ""],
+            [
+                "    Installed (2):",
+                "      new 2.0, dotfiles",
+                "    Upgraded (1):",
+                "      upgraded 3.0 -> 3.1",
+            ],
+        ),
+        (["1.0", "2.0", "3.1", "", "-", ""], ["    No package was installed or upgraded."]),
+    ],
+    ids=["changes", "none"],
+)
+def test_print_changes(home, before, expected):
+    result = run_install_sh(PRINT_CHANGES_SCRIPT, home, *before)
+    assert result.stdout.splitlines() == ["", *expected], result.stderr
+
+
+def test_print_list_wraps_at_80_columns(home):
+    items = [f"package-{i} 1.2.{i}" for i in range(20)]
+    result = run_install_sh('source "$1"; shift; print_list "$@"', home, *items)
+    lines = result.stdout.splitlines()
+    assert len(lines) > 1 and all(len(line) <= 80 for line in lines), result.stderr
+    assert " ".join(line.strip() for line in lines) == ", ".join(items)
 
 
 # Every step is replaced, and PATH holds only what printing the list needs
@@ -1313,7 +1476,9 @@ source "$1"
 PATH="$2"
 shift 2
 detect_os() { DETECTED_OS=Darwin OS_LABEL=macOS; }
-run_steps() { echo "steps: $#"; }
+load_env() { :; }
+installed_sources() { if [[ -n "${ran:-}" ]]; then echo "brew:fd 10.5.2"; fi; }
+run_steps() { echo "steps: $#"; ran=1; }
 main "$@"
 """
 
@@ -1326,8 +1491,8 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
     result = run_install_sh(MAIN_SCRIPT, home, path, *args)
     assert result.returncode == 0, result.stderr
     heading, packages, *rest = result.stdout.splitlines()
-    assert packages == "    Packages:"
-    assert "        fd                Find files by name (replaces find)" in rest
+    assert packages == "    Packages (+ is not installed yet):"
+    assert "      + fd                        Find files by name (replaces find)" in rest
     if args == ["--list"]:
         assert heading == "==> App-env-installer: what gets installed on macOS"
         # the list is all there is: no step ran
@@ -1335,7 +1500,8 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
     else:
         mode = "upgrade" if args else "install"
         assert heading == f"==> App-env-installer: {mode} on macOS"
-        assert "steps: 6" in rest
+        changes = rest.index("steps: 6") + 1
+        assert rest[changes : changes + 3] == ["", "    Installed (1):", "      fd 10.5.2"]
 
 
 # Each stub answers only for the expected user, so a wrong lookup prints nothing
@@ -1434,6 +1600,8 @@ source "$1"
 second="$2"
 shift 2
 detect_os() { DETECTED_OS=Darwin OS_LABEL=macOS; }
+load_env() { :; }
+installed_sources() { :; }
 show_packages() { :; }
 plan_steps() { STEPS=("first|First step" "second|Second step" "third|Third step"); }
 first() { :; }

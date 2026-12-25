@@ -16,6 +16,13 @@ CLOUD=0
 ONLY=""
 # Only show the packages (--list)
 LIST=0
+# packages/catalog.txt without what this OS does not install (read_catalog), one entry per item
+ITEM_GROUPS=()
+ITEM_NAMES=()
+ITEM_DESCS=()
+ITEM_SOURCES=()
+# Its installed version, "-" when that is unknown, empty when it is missing (read_versions)
+ITEM_VERSIONS=()
 # "function|Title" steps plan_steps picks for main
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error and on_exit
@@ -47,13 +54,18 @@ CURL_RETRY=(--retry 3 --connect-timeout 10)
 
 ####### Output, arguments and shared helpers #######
 
-# Bold cyan on a terminal; plain when piped (CI logs) or NO_COLOR is set
-function heading() {
+# Print $2 in color $1 on a terminal; plain when piped (CI logs) or NO_COLOR is set
+function paint() {
     if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[1;36m%s\033[0m\n' "$1"
+        printf '\033[%sm%s\033[0m' "$1" "$2"
     else
-        printf '%s\n' "$1"
+        printf '%s' "$2"
     fi
+}
+
+function heading() {
+    paint "1;36" "$1"
+    echo
 }
 
 # $1 seconds as 1m5s
@@ -64,20 +76,35 @@ function duration() {
 # Print how each "function|Title" argument ended. STEP_SECONDS has one entry per step that ran,
 # the last of them the failed one while CURRENT_STEP is set
 function print_summary() {
-    local step state took i=0 ran=${#STEP_SECONDS[@]}
+    local step state color took i=0 ran=${#STEP_SECONDS[@]}
     echo
     echo "    Summary:"
     for step in "$@"; do
-        state="not run" took=""
+        state="not run" color=33 took=""
         if ((i < ran)); then
-            state="done" took="$(duration "${STEP_SECONDS[i]}")"
+            state="done   " color=32 took="$(duration "${STEP_SECONDS[i]}")"
         fi
         i=$((i + 1))
         if ((i == ran)) && [[ -n "${CURRENT_STEP}" ]]; then
-            state="failed"
+            state="failed " color=31
         fi
-        printf '      %2d. %-7s  %6s  %s\n' "${i}" "${state}" "${took}" "${step#*|}"
+        printf '      %2d. ' "${i}"
+        paint "${color}" "${state}"
+        printf '  %6s  %s\n' "${took}" "${step#*|}"
     done
+}
+
+# Print the arguments as a list, wrapped to 80 columns
+function print_list() {
+    local item line=""
+    for item in "$@"; do
+        if [[ -n "${line}" ]] && ((${#line} + ${#item} > 71)); then
+            echo "      ${line},"
+            line=""
+        fi
+        line+="${line:+, }${item}"
+    done
+    echo "      ${line}"
 }
 
 # Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
@@ -210,33 +237,19 @@ function detect_os() {
     esac
 }
 
-####### Package list #######
+####### Packages #######
 
-# Succeeds when the catalog item of group $1 with sources $2 is part of this run
-function in_this_run() {
-    local id
-    case "${ONLY}" in
-        # $2 has the sources of every OS, so direct:go finds Go itself on macOS too
-        go) [[ " $2 " == *" go:"* || " $2 " == *" direct:go "* ]] || return 1 ;;
-        cloud) [[ "$1" == "Cloud CLIs" ]] || return 1 ;;
-        *) ((CLOUD == 1)) || [[ "$1" != "Cloud CLIs" ]] || return 1 ;;
+# Put what earlier runs installed on PATH, which the caller's shell may lack
+function load_env() {
+    case "${DETECTED_OS}" in
+        Darwin) load_brew_env ;;
+        Linux) export PATH="${GO_ROOT}/bin:${HOME}/.local/bin:${PATH}" ;;
     esac
-    for id in $2; do
-        case "${DETECTED_OS}:${id}" in
-            Darwin:brew:* | Darwin:cask:* | Linux:apt:* | Linux:direct:*) return 0 ;;
-            *:go:* | *:repo:* | *:dotfiles:*) return 0 ;;
-            # install.py installs no fonts on WSL, whose terminals use those of Windows
-            Linux:font:*) if ! uname -r | grep -qi microsoft; then return 0; fi ;;
-        esac
-    done
-    return 1
 }
 
-# Print the packages of this run by group, each with what it is for (packages/catalog.txt)
-function show_packages() {
-    local name desc ids group="" shown=""
-    echo "    Packages:"
-    while IFS='|' read -r name desc ids; do
+function read_catalog() {
+    local name desc sources source here group=""
+    while IFS='|' read -r name desc sources; do
         # read trims the padding around a column
         read -r name <<< "${name}"
         read -r desc <<< "${desc}"
@@ -247,13 +260,145 @@ function show_packages() {
                 continue
                 ;;
         esac
-        in_this_run "${group}" "${ids}" || continue
-        if [[ "${group}" != "${shown}" ]]; then
-            echo "      ${group}"
-            shown="${group}"
+        here=""
+        for source in ${sources}; do
+            case "${DETECTED_OS}:${source}" in
+                Darwin:brew:* | Darwin:cask:* | Linux:apt:* | Linux:direct:*) here+=" ${source}" ;;
+                *:go:* | *:repo:* | *:dotfiles:*) here+=" ${source}" ;;
+                # install.py installs no fonts on WSL, whose terminals use those of Windows
+                Linux:font:*) if ! uname -r | grep -qi microsoft; then here+=" ${source}"; fi ;;
+            esac
+        done
+        if [[ -n "${here}" ]]; then
+            ITEM_GROUPS+=("${group}")
+            ITEM_NAMES+=("${name}")
+            ITEM_DESCS+=("${desc}")
+            ITEM_SOURCES+=("${here# }")
         fi
-        printf '        %-16s  %s\n' "${name}" "${desc}"
     done < packages/catalog.txt
+}
+
+# Succeeds when catalog item number $1 is part of this run
+function in_this_run() {
+    local group="${ITEM_GROUPS[$1]}"
+    case "${ONLY}" in
+        go) [[ "${group}" == "Go" ]] ;;
+        cloud) [[ "${group}" == "Cloud CLIs" ]] ;;
+        *) ((CLOUD == 1)) || [[ "${group}" != "Cloud CLIs" ]] ;;
+    esac
+}
+
+# Print "source version" for each installed package in the catalog, "-" standing for no version
+function installed_sources() {
+    local source path gobin sources="${ITEM_SOURCES[*]}" debs=()
+    if [[ "${HOME}/.assets" -ef assets ]]; then
+        echo "dotfiles:all -"
+    fi
+    for source in ${sources}; do
+        path="${source#*:}"
+        case "${source}" in
+            apt:*) debs+=("${path}") ;;
+            repo:*) if [[ -d "${HOME}/${path}/.git" ]]; then echo "${source} -"; fi ;;
+            font:*)
+                path="${HOME}/.local/share/fonts/NerdFonts/${path}"
+                if [[ -d "${path}" ]]; then echo "${source} $(sed 's/^v//' "${path}/.release" || echo -)"; fi
+                ;;
+            direct:go) if command -v go > /dev/null; then echo "${source} $(go env GOVERSION | sed 's/^go//')"; fi ;;
+            direct:*)
+                case "${path}" in
+                    fzf | nvim | uv) path="$(command -v "${path}")" ;;
+                    # An older apt copy of the others does not count
+                    *) path="${RELEASE_BIN_DIR}/${path}" ;;
+                esac
+                if [[ -x "${path}" ]]; then echo "${source} $(version_of "${path}" || echo -)"; fi
+                ;;
+        esac
+    done
+    # The Go tools: a line "path <package>", then "mod <module> v1.2.3 <checksum>" for each binary
+    gobin="$(go env GOBIN)"
+    if [[ -z "${gobin}" ]]; then
+        gobin="$(go env GOPATH)"
+        gobin="${gobin%%:*}/bin"
+    fi
+    go version -m "${gobin}" |
+        awk '$1 == "path" {path = $2} $1 == "mod" {print "go:" path, substr($3, 2)}'
+    case "${DETECTED_OS}" in
+        Darwin)
+            # The newest version comes last; 1.3_3 is a revision of 1.3, and a cask may add ,<build>
+            brew list --formula --versions | awk '{sub(/_[0-9]+$/, "", $NF); print "brew:" $1, $NF}'
+            brew list --cask --versions | awk '{sub(/,.*/, "", $NF); print "cask:" $1, $NF}'
+            ;;
+        Linux)
+            # 1:2.43.0-1ubuntu7 is version 2.43.0
+            # shellcheck disable=SC2016 # these are fields for dpkg-query
+            dpkg-query -W -f '${db:Status-Status} apt:${Package} ${Version}\n' "${debs[@]}" |
+                sed -nE 's/^installed (apt:[^ ]+) ([0-9]+:)?([^-+~]*).*/\1 \3/p'
+            ;;
+    esac
+}
+
+# The versions are only shown, so a lookup that fails never stops the run: its items count as missing
+function read_versions() {
+    local installed i source key rest nl=$'\n'
+    installed="$(installed_sources 2> /dev/null)" || true
+    installed="${nl}${installed}${nl}"
+    ITEM_VERSIONS=()
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        ITEM_VERSIONS[i]=""
+        # An item's first source tells its version; brew lists hashicorp/tap/terraform as terraform
+        source="${ITEM_SOURCES[i]%% *}"
+        case "${source}" in brew:*/*) source="brew:${source##*/}" ;; esac
+        key="${nl}${source} "
+        if [[ "${installed}" == *"${key}"* ]]; then
+            rest="${installed#*"${key}"}"
+            ITEM_VERSIONS[i]="${rest%%"${nl}"*}"
+        fi
+    done
+}
+
+# Print the packages of this run by group, each with its installed version and what it is for
+function show_packages() {
+    local i version group=""
+    echo "    Packages (+ is not installed yet):"
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        in_this_run "${i}" || continue
+        if [[ "${ITEM_GROUPS[i]}" != "${group}" ]]; then
+            group="${ITEM_GROUPS[i]}"
+            echo "      ${group}"
+        fi
+        version="${ITEM_VERSIONS[i]}"
+        if [[ -n "${version}" ]]; then printf '       '; else paint 32 "      +"; fi
+        version="${version#-}"
+        printf ' %-24s  %s\n' "${ITEM_NAMES[i]}${version:+ ${version}}" "${ITEM_DESCS[i]}"
+    done
+}
+
+# Print what this run installed and upgraded; $@ is ITEM_VERSIONS from before it
+function print_changes() {
+    local before i=0 now installed=() upgraded=()
+    read_versions
+    for before in "$@"; do
+        now="${ITEM_VERSIONS[i]}"
+        if [[ -n "${now}" && -z "${before}" ]]; then
+            now="${now#-}"
+            installed+=("${ITEM_NAMES[i]}${now:+ ${now}}")
+        elif [[ -n "${now}" && "${now}" != "${before}" ]]; then
+            upgraded+=("${ITEM_NAMES[i]} ${before} -> ${now}")
+        fi
+        i=$((i + 1))
+    done
+    echo
+    if ((${#installed[@]} + ${#upgraded[@]} == 0)); then
+        echo "    No package was installed or upgraded."
+    fi
+    if ((${#installed[@]} > 0)); then
+        echo "    Installed (${#installed[@]}):"
+        print_list "${installed[@]}"
+    fi
+    if ((${#upgraded[@]} > 0)); then
+        echo "    Upgraded (${#upgraded[@]}):"
+        print_list "${upgraded[@]}"
+    fi
 }
 
 ####### GitHub releases (Ubuntu) #######
@@ -309,15 +454,23 @@ function github_latest_tag() {
     github_latest_release "$1" | jq -r '.tag_name'
 }
 
+# The first x.y.z that $1 --version prints
+function version_of() {
+    local output
+    output="$("$1" --version 2> /dev/null)" || return 1
+    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ ]] || return 1
+    echo "${BASH_REMATCH[0]}"
+}
+
 # Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,
-# going by the first x.y.z its --version prints, so --upgrade need not download it again
+# so --upgrade need not download it again
 function release_is_latest() {
-    local repo="$1" binary="$2" tag output
+    local repo="$1" binary="$2" tag version
     [[ -x "${binary}" ]] || return 1
     tag="$(github_latest_tag "${repo}")" || return 1
-    output="$("${binary}" --version 2> /dev/null)" || return 1
-    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ && "${BASH_REMATCH[0]}" == "${tag#v}" ]] || return 1
-    echo "${binary##*/} ${BASH_REMATCH[0]} is the latest release, skip"
+    version="$(version_of "${binary}")" || return 1
+    [[ "${version}" == "${tag#v}" ]] || return 1
+    echo "${binary##*/} ${version} is the latest release, skip"
 }
 
 # Succeeds (and says so) when release binary $2 of GitHub repo $1 is installed and should stay:
@@ -411,7 +564,6 @@ function install_pkgs_for_ubuntu() {
 
     # Never let the uv installer edit rc files (they may be symlinks into this repo);
     # common.sh already puts ~/.local/bin on PATH
-    export PATH="${HOME}/.local/bin:${PATH}"
     if ! command -v uv &> /dev/null; then
         echo "Installing uv to ${HOME}/.local/bin..."
         curl -LsSf https://astral.sh/uv/install.sh |
@@ -455,7 +607,6 @@ function go_is_recent_enough() {
 }
 
 function install_go_for_ubuntu() {
-    export PATH="${GO_ROOT}/bin:${PATH}"
     # Bootstrap go only; later versions are fetched by the go command via GOTOOLCHAIN. So a plain
     # --upgrade keeps this one too, and only --upgrade --only go replaces it with the latest.
     if [[ "${ONLY}:${UPGRADE}" != go:1 ]] && go_is_recent_enough; then
@@ -701,8 +852,6 @@ function install_fonts() {
 
 # --only go: no other step to run meanwhile, so the Go tools build in the foreground
 function run_go_tools() {
-    # uv is there on Ubuntu; the caller's PATH may lack it
-    export PATH="${HOME}/.local/bin:${PATH}"
     install_py -t
 }
 
@@ -843,6 +992,9 @@ function main() {
     trap on_exit EXIT
 
     detect_os
+    load_env
+    read_catalog
+    read_versions
     if ((LIST == 1)); then
         heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
         show_packages
@@ -850,6 +1002,7 @@ function main() {
     fi
     plan_steps
 
+    local before=("${ITEM_VERSIONS[@]}")
     local mode="install" hint=" Open a new terminal to load the shell config."
     if ((UPGRADE == 1)); then
         mode="upgrade"
@@ -860,6 +1013,7 @@ function main() {
     heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
     show_packages
     run_steps "${STEPS[@]}"
+    print_changes "${before[@]}"
 
     echo
     heading "==> Done in $(duration "${SECONDS}") (${mode}).${hint}"

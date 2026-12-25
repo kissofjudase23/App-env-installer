@@ -93,9 +93,9 @@ def test_catalog_describes_exactly_what_gets_installed(cloud):
 def test_catalog_fits_an_80_column_terminal():
     for _, name, description, _ in catalog():
         assert name and description, name
-        # install.sh and install.ps1 pad names to 16 columns after an indent of 8
+        # install.sh and install.ps1 indent by 8 and pad "name version" to 24 columns
         assert len(name) <= 16, name
-        assert len(description) <= 53, description
+        assert len(description) <= 46, description
 
 
 def test_catalog_is_ascii():

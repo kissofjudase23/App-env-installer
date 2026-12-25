@@ -57,14 +57,35 @@ function Invoke-Native {
     }
 }
 
+# Print a line that starts with $Mark in color; plain text in CI logs and when NO_COLOR is set
+function Write-Marked {
+    param([Parameter(Mandatory)] [string] $Mark, [Parameter(Mandatory)] [ConsoleColor] $Color, [string] $Text)
+    if ($env:NO_COLOR -or [Console]::IsOutputRedirected) {
+        Write-Host "$Mark$Text"
+    } else {
+        Write-Host $Mark -NoNewline -ForegroundColor $Color
+        Write-Host $Text
+    }
+}
+
 function Write-Heading {
     param([Parameter(Mandatory)] [string] $Text)
-    # Plain text in CI logs and when NO_COLOR is set
-    if ($env:NO_COLOR -or [Console]::IsOutputRedirected) {
-        Write-Host $Text
-    } else {
-        Write-Host $Text -ForegroundColor Cyan
+    Write-Marked $Text -Color Cyan
+}
+
+# Print $Entries as a list, wrapped to 80 columns
+function Write-List {
+    param([Parameter(Mandatory)] [string[]] $Entries)
+    $line = ''
+    foreach ($entry in $Entries) {
+        if ($line -and $line.Length + $entry.Length -gt 71) {
+            Write-Host "      $line,"
+            $line = ''
+        }
+        if ($line) { $line += ', ' }
+        $line += $entry
     }
+    Write-Host "      $line"
 }
 
 # 1m5s, as install.sh and install.py print it
@@ -73,30 +94,151 @@ function Format-Duration {
     '{0}m{1}s' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds
 }
 
-# Print the packages of this run by group, each with what it is for (packages\catalog.txt)
-function Show-Package {
-    param([switch] $Cloud, [string] $Only)
-    Write-Host '    Packages:'
+# packages\catalog.txt without what Windows does not install, one hashtable per package
+function Get-Catalog {
     $group = ''
-    $shown = ''
     foreach ($line in Get-Content $CatalogFile) {
         if ($line -match '^\[(.+)\]$') { $group = $Matches[1] }
         if ($line -match '^(#|\[|\s*$)') { continue }
         $name, $description, $sources = $line.Split('|').Trim()
-        # The sources that exist on Windows; the others belong to macOS or Ubuntu
-        if ($sources -notmatch '(^| )(winget|pwsh|go|font|dotfiles):') { continue }
-        $isCloud = $group -eq 'Cloud CLIs'
+        # The other sources belong to macOS or Ubuntu
+        $source = $sources.Split(' ') -match '^(winget|pwsh|go|font|dotfiles):' | Select-Object -First 1
+        if ($source) { @{ Group = $group; Name = $name; Description = $description; Source = $source } }
+    }
+}
+
+# The packages of $Catalog that are part of this run
+function Select-Package {
+    param([Parameter(Mandatory)] [hashtable[]] $Catalog, [switch] $Cloud, [string] $Only)
+    foreach ($package in $Catalog) {
+        $isCloud = $package.Group -eq 'Cloud CLIs'
         $inRun = switch ($Only) {
-            'Go' { $sources -match '(^| )(go:|winget:GoLang\.Go( |$))' }
+            'Go' { $package.Group -eq 'Go' }
             'Cloud' { $isCloud }
             default { $Cloud -or -not $isCloud }
         }
-        if (-not $inRun) { continue }
-        if ($group -ne $shown) {
-            Write-Host "      $group"
-            $shown = $group
+        if ($inRun) { $package }
+    }
+}
+
+# Versions of what winget knows to be installed, by "winget:<id>"
+function Get-WingetVersion {
+    $versions = @{}
+    $file = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-export-$PID.json"
+    & winget export --output $file --include-versions --accept-source-agreements --disable-interactivity *> $null
+    if (Test-Path $file) {
+        $export = Get-Content $file -Raw | ConvertFrom-Json
+        Remove-Item $file
+        foreach ($source in $export.Sources) {
+            foreach ($package in $source.Packages) {
+                $version = $package.PSObject.Properties['Version']
+                $versions["winget:$($package.PackageIdentifier)"] = if ($version) { $version.Value } else { '' }
+            }
         }
-        Write-Host ('        {0,-16}  {1}' -f $name, $description)
+    }
+    $versions
+}
+
+# Versions of the Go tools in the Go bin directory, by "go:<package path>"
+function Get-GoToolVersion {
+    $versions = @{}
+    $dir = go env GOBIN
+    if (-not $dir) { $dir = Join-Path ((go env GOPATH) -split [IO.Path]::PathSeparator)[0] 'bin' }
+    # For each binary a line "path <package>", then "mod <module> v1.2.3 <checksum>"
+    foreach ($line in go version -m $dir) {
+        if ($line -match '^\s+path\s+(\S+)') { $path = $Matches[1] }
+        if ($line -match '^\s+mod\s+\S+\s+v(\S+)') { $versions["go:$path"] = $Matches[1] }
+    }
+    $versions
+}
+
+# The installed version of each package in $Catalog, by source: '-' when it has none, no entry when it
+# is missing. The versions are only shown, so a lookup that fails never stops the run.
+function Get-InstalledVersion {
+    param([Parameter(Mandatory)] [hashtable[]] $Catalog)
+    $ErrorActionPreference = 'SilentlyContinue'
+    $found = @{}
+    try { $found += Get-WingetVersion } catch { Write-Verbose "winget export: $_" }
+    try { $found += Get-GoToolVersion } catch { Write-Verbose "go version: $_" }
+    foreach ($package in $Catalog) {
+        $kind, $name = $package.Source -split ':', 2
+        switch ($kind) {
+            'dotfiles' {
+                if (Select-String 'Managed by App-env-installer' "$env:USERPROFILE\.gitconfig" -Quiet) {
+                    $found[$package.Source] = ''
+                }
+            }
+            'font' {
+                $dir = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts\NerdFonts\$name"
+                if (Test-Path $dir) { $found[$package.Source] = "$(Get-Content "$dir\.release")".TrimStart('v') }
+            }
+            'pwsh' {
+                $dirs = [Environment]::GetFolderPath('MyDocuments'), $env:ProgramFiles |
+                    ForEach-Object { "$_\PowerShell\Modules\$name\*" }
+                $module = Get-Item $dirs | Sort-Object { [version] $_.Name } | Select-Object -Last 1
+                if ($module) { $found[$package.Source] = $module.Name }
+            }
+        }
+    }
+    $versions = @{}
+    foreach ($package in $Catalog) {
+        $source = $package.Source
+        if ($found.ContainsKey($source)) { $versions[$source] = if ($found[$source]) { $found[$source] } else { '-' } }
+    }
+    $versions
+}
+
+# "name version", or only the name when the version is not known
+function Format-Package {
+    param([Parameter(Mandatory)] [hashtable] $Package, [string] $Version)
+    "$($Package.Name) $Version".TrimEnd(' ', '-')
+}
+
+# Print $Packages by group, each with its installed version and what it is for
+function Show-Package {
+    param([Parameter(Mandatory)] [hashtable[]] $Packages, [Parameter(Mandatory)] [hashtable] $Versions)
+    Write-Host '    Packages (+ is not installed yet):'
+    $group = ''
+    foreach ($package in $Packages) {
+        if ($package.Group -ne $group) {
+            $group = $package.Group
+            Write-Host "      $group"
+        }
+        $version = $Versions[$package.Source]
+        $text = ' {0,-24}  {1}' -f (Format-Package $package $version), $package.Description
+        if ($version) { Write-Host "       $text" } else { Write-Marked '      +' -Color Green -Text $text }
+    }
+}
+
+# Print what this run installed and upgraded: the versions $Before it against those $After it
+function Show-Change {
+    param(
+        [Parameter(Mandatory)] [hashtable[]] $Packages,
+        [Parameter(Mandatory)] [hashtable] $Before,
+        [Parameter(Mandatory)] [hashtable] $After
+    )
+    $installed = @()
+    $upgraded = @()
+    foreach ($package in $Packages) {
+        $old = $Before[$package.Source]
+        $new = $After[$package.Source]
+        if ($new -and -not $old) {
+            $installed += Format-Package $package $new
+        } elseif ($new -and $new -ne $old) {
+            $upgraded += "$($package.Name) $old -> $new"
+        }
+    }
+    Write-Host ''
+    if ($installed.Count + $upgraded.Count -eq 0) {
+        Write-Host '    No package was installed or upgraded.'
+    }
+    if ($installed.Count -gt 0) {
+        Write-Host "    Installed ($($installed.Count)):"
+        Write-List $installed
+    }
+    if ($upgraded.Count -gt 0) {
+        Write-Host "    Upgraded ($($upgraded.Count)):"
+        Write-List $upgraded
     }
 }
 
@@ -118,7 +260,9 @@ function Show-StepSummary {
             $took = Format-Duration $Elapsed[$i]
             if ($Failed -and $i -eq $Elapsed.Count - 1) { $state = 'failed' }
         }
-        Write-Host ('      {0,2}. {1,-7}  {2,6}  {3}' -f ($i + 1), $state, $took, $Steps[$i].Title)
+        $color = @{ 'done' = 'Green'; 'failed' = 'Red'; 'not run' = 'Yellow' }[$state]
+        Write-Marked ('      {0,2}. {1,-7}' -f ($i + 1), $state) -Color $color `
+            -Text ('  {0,6}  {1}' -f $took, $Steps[$i].Title)
     }
 }
 
@@ -403,9 +547,10 @@ function Main {
         Show-Usage
         return
     }
+    $packages = @(Select-Package (Get-Catalog) -Cloud:$Cloud -Only $Only)
     if ($List) {
         Write-Heading '==> App-env-installer: what gets installed on Windows'
-        Show-Package -Cloud:$Cloud -Only $Only
+        Show-Package $packages (Get-InstalledVersion $packages)
         return
     }
     Assert-Windows
@@ -415,7 +560,8 @@ function Main {
     if ($Only) { $mode += " only $($Only.ToLower())" }
     $steps = Get-InstallStep -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only
     Write-Heading "==> App-env-installer: $mode on Windows"
-    Show-Package -Cloud:$Cloud -Only $Only
+    $before = Get-InstalledVersion $packages
+    Show-Package $packages $before
     Push-Location $PSScriptRoot
     try {
         Invoke-Step $steps
@@ -428,6 +574,7 @@ function Main {
         }
         Pop-Location
     }
+    Show-Change $packages -Before $before -After (Get-InstalledVersion $packages)
     Write-Host ''
     Write-Heading "==> Done in $(Format-Duration $timer.Elapsed) ($mode)."
     if (-not $Upgrade) {

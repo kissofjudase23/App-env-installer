@@ -18,6 +18,8 @@ Both scripts:
 - Add aws, az, gcloud and terraform only with `--cloud` / `-Cloud`.
 - With `--only go|cloud` / `-Only Go|Cloud`, run only that part, on a machine that is already set up (`make go_upgrade` and `make cloud_upgrade` add the upgrade flag): Go, then `install.py -t` in the foreground; or the cloud CLIs. On Ubuntu this is the only way to upgrade the Go bootstrap.
 - Print the packages of the run before its steps (`show_packages` / `Show-Package`), or only that with `--list` / `-List`. Both read [packages/catalog.txt](../packages/catalog.txt), plain text because a fresh machine has no Python yet, and show an item when one of its sources (`brew:`, `apt:`, `winget:`, `go:`, ...) belongs to the OS. It never decides what gets installed; [tests/test_catalog.py](../tests/test_catalog.py) keeps it in step with the lists that do.
+  - The installed versions come from one lookup per package manager (`installed_sources` / `Get-InstalledVersion`), by an item's first source on this OS. They are only shown, so a lookup that fails marks its items as missing instead of stopping the run.
+  - A second lookup after the steps tells what the run installed and upgraded (`print_changes` / `Show-Change`).
 - Run `main` / `Main` only when executed, so tests can `source` / dot-source them.
 
 `install.sh` (bash, `set -Eeuo pipefail`):
