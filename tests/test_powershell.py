@@ -424,6 +424,8 @@ function Get-InstalledVersion($Catalog) {{
         # powershell -File passes a list as one string
         ("-Skip 'ai,fonts'", "core shell search data git editor go system"),
         ("-Skip cloud -Cloud", DEFAULT_GROUPS),
+        ("-With cloud,ai -Skip fonts", f"{DEFAULT_GROUPS[:-6]} cloud"),
+        ("-With 'cloud,ai'", f"{DEFAULT_GROUPS} cloud"),
         ("-Only Go", "go"),
         # in the order of the catalog
         ("-Only 'cloud, git'", "git cloud"),
@@ -461,10 +463,11 @@ def write_choice(home: Path, text: str) -> None:
     [
         ("", "core search data git editor go ai system fonts cloud"),
         ("-Skip ai,cloud", "core search data git editor go system fonts"),
+        ("-With shell", f"{DEFAULT_GROUPS} cloud"),
         # the groups that are named, whatever was saved
         ("-Only shell,git", "shell git"),
     ],
-    ids=["default", "skip", "only"],
+    ids=["default", "skip", "with", "only"],
 )
 def test_install_ps1_starts_from_the_saved_groups(home, flags, groups):
     # as edited by hand: groups that cannot be left out or that do not exist, no last newline
@@ -558,9 +561,11 @@ def test_install_ps1_shows_no_menu_without_a_terminal(home):
     [
         ("-Only go,python", "Unknown group: python (there are: core shell "),
         ("-Skip nothing", "Unknown group: nothing (there are: core shell "),
+        # a group of macOS
+        ("-With apps", "Unknown group: apps (there are: core shell "),
         ("-Skip ai,core", "The core group cannot be skipped"),
     ],
-    ids=["only-unknown", "skip-unknown", "skip-core"],
+    ids=["only-unknown", "skip-unknown", "with-unknown", "skip-core"],
 )
 def test_install_ps1_rejects_bad_groups(home, flags, error):
     script = f". '{INSTALL_PS1}'; try {{ Main {flags} 6>&1 }} catch {{ \"error: $_\" }}"
@@ -856,11 +861,12 @@ def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, runnin
         ("-Upgrade -Only go,git", "go git"),
         ("-Only ','", "ParameterArgumentValidationError,install.ps1"),
         ("-Cloud -Only go", "AmbiguousParameterSet,install.ps1"),
+        ("-With cloud -Only go", "AmbiguousParameterSet,install.ps1"),
         ("-Skip ai -Only go", "AmbiguousParameterSet,install.ps1"),
     ],
-    ids=["valid", "only-a-comma", "with-cloud", "with-skip"],
+    ids=["valid", "only-a-comma", "with-cloud", "with-with", "with-skip"],
 )
-def test_install_ps1_only_goes_with_neither_cloud_nor_skip(home, flags, expected):
+def test_install_ps1_only_goes_with_no_other_choice_of_groups(home, flags, expected):
     # Dot-sourcing binds the arguments but never runs Main
     script = f"try {{ . '{INSTALL_PS1}' {flags}; \"$Only\" }} catch {{ $_.FullyQualifiedErrorId }}"
     result = run_pwsh(script, home, path="")

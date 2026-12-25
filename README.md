@@ -45,7 +45,7 @@ It first asks which groups of packages to install; press Enter for the default o
    - clones oh-my-zsh (macOS, Linux),
    - installs the Go tools with `go install`, side by side (tools already in the Go bin directory, by default `~/go/bin`, are skipped).
 
-The `aws`, `az`, `gcloud` and `terraform` CLIs are opt-in: add `--cloud` (`-Cloud` on Windows) ([details](docs/configuration.md#optional-cloud-clis)).
+Opt-in: the `aws`, `az`, `gcloud` and `terraform` CLIs with `--cloud` (`-Cloud` on Windows) ([details](docs/configuration.md#optional-cloud-clis)), and on macOS iTerm2, Docker Desktop and PowerShell 7 with `--with apps,pwsh` ([details](docs/macos.md#optional-groups)).
 
 Both stages are idempotent and can be re-run safely: a re-run only installs what is missing, and `--upgrade` (`-Upgrade` on Windows) also upgrades what is already installed ([what each run updates](docs/configuration.md#updating)).
 

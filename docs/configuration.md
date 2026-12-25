@@ -111,6 +111,8 @@ On a terminal, `bash install.sh` (Windows: `install.ps1`) without options first 
       2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
       ...
      10 [ ] cloud   +aws, +az, +gcloud, +terraform
+     11 [ ] apps    +iTerm2, +Docker Desktop
+     12 [ ] pwsh    +PowerShell 7
 
     Type numbers to switch groups, l to list the packages or q to quit.
     Press Enter to install:
@@ -122,12 +124,14 @@ To choose for one run only, pass the names of the groups:
 
 ```bash
 bash install.sh --skip ai,fonts          # everything but these
+bash install.sh --with apps              # these optional ones too
 bash install.sh --only git,search        # only these
 bash install.sh --upgrade --only go      # with --upgrade, also upgrade them
 ```
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -With cloud
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Only git,search
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
 ```
@@ -135,12 +139,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
 - Add `--list` (`-List`) to see what a choice covers without installing it.
 - `core` has the tools the installers and `make` targets need. It cannot be skipped, and `--only` adds what is missing of it.
 - `shell` includes the dotfiles, oh-my-zsh and, on macOS and Ubuntu, making zsh the login shell. `go` includes the Go tools.
-- `cloud` is only installed on request: in the menu, with `--cloud` or with `--only cloud` ([details](#optional-cloud-clis)).
+- `cloud` ([details](#optional-cloud-clis)) and, on macOS, `apps` and `pwsh` ([details](macos.md#optional-groups)) are only installed on request: in the menu, with `--with` or with `--only`. `--cloud` is short for `--with cloud`.
 - Leaving a group out never uninstalls it.
 
 ## Optional cloud CLIs
 
-`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--only cloud` installs nothing else):
+`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--cloud` is the same as `--with cloud`, and `--only cloud` installs nothing else):
 
 ```bash
 bash install.sh --cloud              # or: make install CLOUD=1
@@ -168,7 +172,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 
 | Component | Plain re-run | With `--upgrade` |
 | --- | --- | --- |
-| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones |
+| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones, except Copilot CLI, which updates itself |
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |

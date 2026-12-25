@@ -405,20 +405,21 @@ def test_github_release_asset_verifies_sha256(home, name, digest, error, downloa
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ([], "UPGRADE=0 CLOUD=0 ONLY= SKIP="),
-        (["--upgrade"], "UPGRADE=1 CLOUD=0 ONLY= SKIP="),
-        (["--cloud"], "UPGRADE=0 CLOUD=1 ONLY= SKIP="),
-        (["--cloud", "--upgrade"], "UPGRADE=1 CLOUD=1 ONLY= SKIP="),
-        (["--only", "go", "--upgrade"], "UPGRADE=1 CLOUD=0 ONLY= go SKIP="),
-        (["--only", "git,cloud"], "UPGRADE=0 CLOUD=0 ONLY= git cloud SKIP="),
-        (["--skip", "ai,fonts", "--cloud"], "UPGRADE=0 CLOUD=1 ONLY= SKIP= ai fonts"),
-        (["--skip", "ai", "--skip", "go"], "UPGRADE=0 CLOUD=0 ONLY= SKIP= ai go"),
+        ([], "UPGRADE=0 ONLY= SKIP= WITH="),
+        (["--upgrade"], "UPGRADE=1 ONLY= SKIP= WITH="),
+        (["--cloud"], "UPGRADE=0 ONLY= SKIP= WITH= cloud"),
+        (["--with", "apps,pwsh", "--upgrade"], "UPGRADE=1 ONLY= SKIP= WITH= apps pwsh"),
+        (["--with", "apps", "--cloud"], "UPGRADE=0 ONLY= SKIP= WITH= apps cloud"),
+        (["--only", "go", "--upgrade"], "UPGRADE=1 ONLY= go SKIP= WITH="),
+        (["--only", "git,cloud"], "UPGRADE=0 ONLY= git cloud SKIP= WITH="),
+        (["--skip", "ai,fonts", "--cloud"], "UPGRADE=0 ONLY= SKIP= ai fonts WITH= cloud"),
+        (["--skip", "ai", "--skip", "go"], "UPGRADE=0 ONLY= SKIP= ai go WITH="),
     ],
 )
 def test_parse_args(home, args, expected):
     script = (
         'source "$1"; shift; parse_args "$@"; '
-        'echo "UPGRADE=${UPGRADE} CLOUD=${CLOUD} ONLY=${ONLY} SKIP=${SKIP}"'
+        'echo "UPGRADE=${UPGRADE} ONLY=${ONLY} SKIP=${SKIP} WITH=${WITH}"'
     )
     result = run_install_sh(script, home, *args)
     assert (result.returncode, result.stdout) == (0, f"{expected}\n"), result.stderr
@@ -428,7 +429,7 @@ def test_parse_args(home, args, expected):
 def test_parse_args_help(home, flag):
     result = run_install_sh('source "$1"; parse_args "$2"', home, flag)
     assert result.returncode == 0
-    assert result.stdout.startswith("Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS")
+    assert result.stdout.startswith("Usage: bash install.sh [--upgrade] [--with GROUPS] [--skip ")
     assert all(len(line) <= 80 for line in result.stdout.splitlines()[1:])
     assert result.stderr == ""
 
@@ -455,26 +456,32 @@ select_packages() {
         (["--bogus"], "Unknown argument: --bogus"),
         (["--only"], "--only takes a comma-separated list of groups"),
         (["--skip", "--upgrade"], "--skip takes a comma-separated list of groups"),
+        (["--with"], "--with takes a comma-separated list of groups"),
         (["--log"], "--log takes a file"),
         (["--log", "--upgrade"], "--log takes a file"),
         (["--only", ","], "--only takes a comma-separated list of groups"),
-        (["--only", "go", "--cloud"], "--only and --cloud cannot be combined"),
+        (["--only", "go", "--cloud"], "--only cannot be combined with --with or --cloud"),
+        (["--with", "cloud", "--only", "go"], "--only cannot be combined with --with or --cloud"),
         (["--only", "go", "--skip", "ai"], "--only and --skip cannot be combined"),
         (["--only", "go,python"], "Unknown group: python (there are: core shell "),
         (["--skip", "fonts,Go"], "Unknown group: Go (there are: core shell "),
+        (["--with", "apps,docker"], "Unknown group: docker (there are: core shell "),
         (["--skip", "ai,core"], "The core group cannot be skipped"),
     ],
     ids=[
         "unknown",
         "only-without-groups",
         "skip-without-groups",
+        "with-without-groups",
         "log-without-file",
         "log-before-an-option",
         "only-a-comma",
         "only-and-cloud",
+        "only-and-with",
         "only-and-skip",
         "only-unknown-group",
         "skip-unknown-group",
+        "with-unknown-group",
         "skip-core",
     ],
 )
@@ -488,6 +495,8 @@ def test_bad_arguments_are_rejected(home, args, error):
 
 
 DEFAULT_GROUPS = "core shell search data git editor go ai system fonts"
+# On macOS; Ubuntu only has cloud
+OPTIONAL_GROUPS = "cloud apps pwsh"
 
 
 @pytest.mark.parametrize(
@@ -498,6 +507,8 @@ DEFAULT_GROUPS = "core shell search data git editor go ai system fonts"
         (["--skip", "ai,fonts"], "core shell search data git editor go system"),
         (["--skip", "cloud"], DEFAULT_GROUPS),
         (["--skip", "cloud", "--cloud"], DEFAULT_GROUPS),
+        (["--with", "pwsh"], f"{DEFAULT_GROUPS} pwsh"),
+        (["--with", "pwsh,ai", "--cloud", "--skip", "fonts"], f"{DEFAULT_GROUPS[:-6]} cloud pwsh"),
         # in the order of the catalog
         (["--only", "cloud,git"], "git cloud"),
         (["--only", "git, search", "--only", "data"], "search data git"),
@@ -522,10 +533,11 @@ def write_choice(home: Path, text: str) -> None:
     [
         ([], "core search data git editor go ai system fonts cloud"),
         (["--skip", "ai,cloud"], "core search data git editor go system fonts"),
+        (["--with", "shell,apps"], f"{DEFAULT_GROUPS} cloud apps"),
         # the groups that are named, whatever was saved
         (["--only", "shell,git"], "shell git"),
     ],
-    ids=["default", "skip", "only"],
+    ids=["default", "skip", "with", "only"],
 )
 def test_select_groups_starts_from_the_saved_choice(home, args, groups):
     # as edited by hand: groups that cannot be left out or that do not exist, no last newline
@@ -558,6 +570,8 @@ MENU = """\
       8 [x] system  btop, hyperfine
       9 [x] fonts   Meslo, Mononoki
      10 [ ] cloud   +aws, +az, +gcloud, +terraform
+     11 [ ] apps    iTerm2, Docker Desktop
+     12 [ ] pwsh    PowerShell 7
 """
 
 
@@ -603,9 +617,9 @@ def test_menu_lists_every_package(home):
     packages = result.stdout.split("    Groups to install ")[1].split("quit.\n\n")[1]
     groups, items, left_out = read_list(packages.rstrip())
     # those of the groups that are switched off too
-    assert groups == [*DEFAULT_GROUPS.split(), "cloud"], result.stderr
+    assert " ".join(groups) == f"{DEFAULT_GROUPS} {OPTIONAL_GROUPS}", result.stderr
     assert not items["terraform"]
-    assert left_out == "cloud"
+    assert left_out == OPTIONAL_GROUPS
 
 
 @pytest.mark.parametrize("stdin", ["10\nq\n", "10\n"], ids=["q", "end-of-input"])
@@ -1020,6 +1034,13 @@ BUNDLE_UPGRADE = ["brew update", "brew bundle install --upgrade --file=-"]
         ),
         (
             "install_pkgs_for_darwin",
+            ["--with", "apps"],
+            [BUNDLE],
+            [*brewfile(leave_out=BREW_BASICS), 'cask "docker-desktop"', 'cask "iterm2"'],
+        ),
+        ("install_pkgs_for_darwin", ["--only", "pwsh"], [BUNDLE], ['brew "powershell"']),
+        (
+            "install_pkgs_for_darwin",
             ["--skip", "shell,search,editor,ai,system,fonts"],
             [BUNDLE],
             [
@@ -1051,6 +1072,8 @@ BUNDLE_UPGRADE = ["brew update", "brew bundle install --upgrade --file=-"]
     ids=[
         "cloud",
         "cloud-upgrade",
+        "with-apps",
+        "only-pwsh",
         "skip",
         "only-cloud",
         "basics",
@@ -1588,16 +1611,17 @@ def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
 
 
 @pytest.mark.parametrize(
-    ("os_name", "kernel", "args", "shown", "hidden"),
+    ("os_name", "kernel", "args", "shown", "hidden", "left_out"),
     [
         (
             "Darwin",
             "27.3.0",
             [],
             ["dotfiles", "oh-my-zsh", "fd", "gopls", "Claude Desktop", "uv", "Meslo"],
-            ["curl", "make", "Windows Terminal", "PSFzf", "aws"],
+            ["curl", "make", "Windows Terminal", "PSFzf", "aws", "iTerm2", "PowerShell 7"],
+            "cloud apps pwsh",
         ),
-        ("Darwin", "27.3.0", ["--cloud"], ["fd", "aws", "terraform"], ["curl"]),
+        ("Darwin", "27.3.0", ["--cloud"], ["fd", "aws", "terraform"], ["curl"], "apps pwsh"),
         (
             "Linux",
             KERNEL,
@@ -1614,19 +1638,21 @@ def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
                 "Meslo",
             ],
             ["Claude Desktop", "Windows Terminal", "PSFzf", "aws"],
+            # the other optional groups have nothing for Ubuntu
+            "cloud",
         ),
         # Windows Terminal renders WSL with the fonts installed on Windows
-        ("Linux", WSL_KERNEL, ["--cloud"], ["fd", "aws"], ["Meslo", "Mononoki"]),
+        ("Linux", WSL_KERNEL, ["--cloud"], ["fd", "aws"], ["Meslo", "Mononoki"], ""),
     ],
     ids=["darwin", "darwin-cloud", "linux", "wsl-cloud"],
 )
-def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown, hidden):
+def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown, hidden, left_out):
     result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, kernel, "", *args)
-    groups, items, left_out = read_list(result.stdout)
+    groups, items, rest = read_list(result.stdout)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
     assert groups == DEFAULT_GROUPS.split() + ["cloud"] * ("--cloud" in args)
-    assert left_out == ("" if "--cloud" in args else "cloud")
+    assert rest == left_out
     assert not any(items.values())
 
 
@@ -1647,7 +1673,7 @@ def test_show_packages_names_the_groups_left_out(home):
     result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, "Darwin", "", "all", "--skip", "ai,go")
     groups, _, left_out = read_list(result.stdout)
     assert " ".join(groups) == "core shell search data git editor system fonts", result.stderr
-    assert left_out == "go ai cloud"
+    assert left_out == f"go ai {OPTIONAL_GROUPS}"
 
 
 def test_show_packages_marks_what_is_missing_and_shows_versions(home):
@@ -1824,7 +1850,7 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
     if args == ["--list"]:
         assert heading == "==> App-env-installer: what gets installed on macOS"
         # the list is all there is: no step ran
-        assert rest[-1] == "    Not in this run: cloud"
+        assert rest[-1] == f"    Not in this run: {OPTIONAL_GROUPS}"
     else:
         mode = "upgrade" if args else "install"
         assert heading == f"==> App-env-installer: {mode} on macOS"
@@ -1857,7 +1883,7 @@ def test_main_names_the_saved_choice(tmp_path, home):
         f"    Using the groups saved in ~/{CHOICE_FILE}.",
         "    To change them, run install.sh without options.",
     ], result.stderr
-    assert "    Not in this run: ai cloud" in lines
+    assert f"    Not in this run: ai {OPTIONAL_GROUPS}" in lines
 
 
 # Each stub answers only for the expected user, so a wrong lookup prints nothing

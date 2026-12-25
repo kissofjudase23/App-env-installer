@@ -36,11 +36,26 @@ See [packages/Brewfile](../packages/Brewfile): formulae, `claude` (Claude Deskto
 
 `curl`, `openssl` (LibreSSL), `nc` and `dig` ship with macOS, so they are not in the Brewfile (Homebrew's `curl` is keg-only and would not be on `PATH`). Usage: [cli-tools.md](cli-tools.md#network-tools).
 
-Optional: `bash install.sh --cloud` (or `make install CLOUD=1`) also installs `aws`, `az`, `gcloud` and `terraform` from [packages/Brewfile.cloud](../packages/Brewfile.cloud), in the same `brew bundle` run as the Brewfile ([details](configuration.md#optional-cloud-clis)).
-
 To add a package, edit the Brewfile, describe it in [catalog.txt](configuration.md#package-list) and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating)).
 
+## Optional groups
+
+These are off until you choose them in the menu or with `--with`, e.g. `bash install.sh --with apps,pwsh` ([choosing groups](configuration.md#choosing-groups)). They install in the same `brew bundle` run as the Brewfile.
+
+| Group | What | From |
+| --- | --- | --- |
+| `cloud` | `aws`, `az`, `gcloud` and `terraform` ([details](configuration.md#optional-cloud-clis)) | [packages/Brewfile.cloud](../packages/Brewfile.cloud) |
+| `apps` | iTerm2 ([settings](#iterm2)) and Docker Desktop | [packages/Brewfile.optional](../packages/Brewfile.optional) |
+| `pwsh` | PowerShell 7, for this repo's [PowerShell tests](development.md) | [packages/Brewfile.optional](../packages/Brewfile.optional) |
+
+- An iTerm2 or Docker Desktop that you installed by hand is kept, settings included: brew downloads the app once, but then takes over the copy in `/Applications`.
+- `--upgrade` quits a running iTerm2 or Docker Desktop that has a new version, and opens it again afterwards; your containers stop with it. An iTerm2 that runs the installer stays open, unless it does so inside tmux (the tmux session goes on).
+- Docker Desktop puts its commands into `/usr/local`, so brew may ask for your password.
+- On an Intel Mac, brew has no prebuilt PowerShell and compiles it.
+
 ## iTerm2
+
+To install it with brew, choose the [`apps` group](#optional-groups).
 
 - **Font**: Preferences → Profiles → Text → Font → *MesloLGS Nerd Font*
 - **Clipboard**: tick Preferences → General → Selection → *Applications in terminal may access clipboard*, so text copied in tmux (`y` in copy mode, or a mouse selection) reaches the macOS clipboard.
