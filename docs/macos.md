@@ -48,10 +48,21 @@ These are off until you choose them in the menu or with `--with`, e.g. `bash ins
 | `apps` | iTerm2 ([settings](#iterm2)) and Docker Desktop | [packages/Brewfile.optional](../packages/Brewfile.optional) |
 | `pwsh` | PowerShell 7, for this repo's [PowerShell tests](development.md) | [packages/Brewfile.optional](../packages/Brewfile.optional) |
 
-- An iTerm2 or Docker Desktop that you installed by hand is kept, settings included: brew downloads the app once, but then takes over the copy in `/Applications`.
-- `--upgrade` quits a running iTerm2 or Docker Desktop that has a new version, and opens it again afterwards; your containers stop with it. An iTerm2 that runs the installer stays open, unless it does so inside tmux (the tmux session goes on).
+- `--upgrade` quits a running iTerm2 or Docker Desktop that came from brew and has a new version, and opens it again afterwards; your containers stop with it. An iTerm2 that runs the installer stays open, unless it does so inside tmux (the tmux session goes on).
 - Docker Desktop puts its commands into `/usr/local`, so brew may ask for your password.
 - On an Intel Mac, brew has no prebuilt PowerShell and compiles it.
+
+## Apps you installed by hand
+
+When Claude Desktop, iTerm2 or Docker Desktop is already in `/Applications` and did not come from brew, `install.sh` skips it, also with `--upgrade`, and says so:
+
+```text
+    Skipped, because these apps were installed by hand, not by Homebrew:
+      Docker Desktop 4.95.0     /Applications/Docker.app
+    install.sh does not change or upgrade them; update them in the app itself.
+```
+
+brew could take such an app over, but there is little to gain, since all three update themselves, and it fails when brew has to fix permissions inside the app while macOS does not let the terminal change other apps ([details](troubleshooting.md#macos-operation-not-permitted-while-brew-changes-an-app)).
 
 ## iTerm2
 

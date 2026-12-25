@@ -58,6 +58,8 @@ OS_RELEASE="/etc/os-release"
 # Suite for vendor apt repos that have not published this Ubuntu's codename yet
 APT_SUITE_FALLBACK="noble"
 AWS_CLI_ROOT="/usr/local/aws-cli"
+# Where casks put their apps; tests point it at a fixture
+APPS_DIR="/Applications"
 GO_MIN_VERSION="1.21"
 GO_ROOT="/usr/local/go"
 FZF_MIN_VERSION="0.63"
@@ -354,6 +356,12 @@ function installed_sources() {
         case "${source}" in
             apt:*) debs+=("${path}") ;;
             repo:*) if [[ -d "${HOME}/${path}/.git" ]]; then echo "${source} -"; fi ;;
+            cask:*)
+                # brew lists the others below
+                if path="$(app_by_hand "${source}")"; then
+                    echo "${source} $(defaults read "${path}/Contents/Info" CFBundleShortVersionString || echo -)"
+                fi
+                ;;
             font:*)
                 path="${HOME}/.local/share/fonts/NerdFonts/${path}"
                 if [[ -d "${path}" ]]; then echo "${source} $(sed 's/^v//' "${path}/.release" || echo -)"; fi
@@ -509,6 +517,23 @@ function show_packages() {
     done
     if [[ -z "${ONLY}" && -n "${left_out}" ]]; then
         echo "    Not in this run:${left_out}"
+    fi
+}
+
+# Say which apps of this run it skips, because they were installed by hand
+function print_skipped_apps() {
+    local i app version lines=""
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        if wanted "${ITEM_SOURCES[i]}" && app="$(app_by_hand "${ITEM_SOURCES[i]}")"; then
+            version="${ITEM_VERSIONS[i]#-}"
+            lines+="$(printf '      %-24s  %s' "${ITEM_NAMES[i]}${version:+ ${version}}" "${app}")"$'\n'
+        fi
+    done
+    if [[ -n "${lines}" ]]; then
+        echo
+        echo "    Skipped, because these apps were installed by hand, not by Homebrew:"
+        printf '%s' "${lines}"
+        echo "    install.sh does not change or upgrade them; update them in the app itself."
     fi
 }
 
@@ -1009,8 +1034,25 @@ function load_brew_env() {
     done
 }
 
-# Print the Brewfile lines of the packages in this run: with $1 basics those that
-# install_brew_basics_for_darwin takes, with others the rest
+# Succeeds and prints the path of the app that $1, e.g. cask:iterm2, stands for when it is there but
+# not from brew. brew would take it over and, when macOS does not let the terminal change other apps
+# (App Management), fail on one whose permissions it wants to fix, like Docker Desktop
+function app_by_hand() {
+    local app
+    case "$1" in
+        cask:claude) app="Claude.app" ;;
+        cask:docker-desktop) app="Docker.app" ;;
+        cask:iterm2) app="iTerm.app" ;;
+        *) return 1 ;;
+    esac
+    if [[ ! -d "${APPS_DIR}/${app}" || -d "${HOMEBREW_PREFIX:-}/Caskroom/${1#*:}" ]]; then
+        return 1
+    fi
+    echo "${APPS_DIR}/${app}"
+}
+
+# Print the Brewfile lines of the packages in this run, without the apps installed by hand: with $1
+# basics those that install_brew_basics_for_darwin takes, with others the rest
 function wanted_brews() {
     local line kind name part
     cat packages/Brewfile packages/Brewfile.cloud packages/Brewfile.optional | while read -r line; do
@@ -1026,6 +1068,7 @@ function wanted_brews() {
             tap) [[ "${RUN_SOURCES}" == *" brew:${name}/"* ]] || continue ;;
             *) continue ;;
         esac
+        if app_by_hand "${kind}:${name}" > /dev/null; then continue; fi
         if [[ "${part}" == "$1" ]]; then echo "${line}"; fi
     done
 }
@@ -1338,11 +1381,17 @@ function run_installer() {
     fi
     select_sources
     show_packages
+    print_skipped_apps
     if ((LIST == 1)); then
         return
     fi
 
     plan_steps
+    if ((${#STEPS[@]} == 0)); then
+        echo
+        heading "==> Nothing to install."
+        return
+    fi
     print_plan "${STEPS[@]}"
     if ((DRY_RUN == 1)); then
         preview_install_py

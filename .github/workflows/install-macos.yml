@@ -77,3 +77,13 @@ jobs:
           [[ -z "$(bash -c 'source ~/.bash_profile' 2>&1)" ]]
           # Installers must not append to the dotfiles, which are symlinks into this repo
           git diff --exit-code
+
+      # Without brew's record of it, iTerm2 looks like an app that was installed by hand
+      - name: Leave an app alone that brew did not install
+        run: |
+          source install.sh
+          load_brew_env
+          rm -r "$(brew --caskroom)/iterm2"
+          bash install.sh --upgrade --only apps | tee "${RUNNER_TEMP}/apps.log"
+          grep 'iTerm2 .*/Applications/iTerm.app' "${RUNNER_TEMP}/apps.log"
+          [[ -d /Applications/iTerm.app && ! -d "$(brew --caskroom)/iterm2" ]]

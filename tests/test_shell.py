@@ -76,7 +76,13 @@ def run_install_sh(
     script: str, home: Path, *args: str, env: dict[str, str] | None = None, stdin: str = ""
 ) -> subprocess.CompletedProcess:
     """Run script in bash with install.sh as $1 and args after it; it starts with `source "$1"`."""
+    script = without_apps(script)
     return run_shell("bash", script, home, str(INSTALL_SH), *args, env=env, stdin=stdin)
+
+
+def without_apps(script: str) -> str:
+    """Keep the apps of this Mac out of a script that sources install.sh."""
+    return script.replace('source "$1"', 'source "$1"; APPS_DIR="${HOME}/Applications"', 1)
 
 
 def run_install_sh_on_a_terminal(
@@ -89,7 +95,7 @@ def run_install_sh_on_a_terminal(
     try:
         os.write(keyboard, keys.encode())
         process = subprocess.Popen(
-            [*SHELLS["bash"], script, "bash", str(INSTALL_SH), *args],
+            [*SHELLS["bash"], without_apps(script), "bash", str(INSTALL_SH), *args],
             env=shell_env(home, env),
             cwd=ROOT,
             stdin=terminal,
@@ -1087,6 +1093,25 @@ def test_brew_steps_bundle_the_packages_of_the_run(home, step, args, expected, l
     assert (home / "Brewfile").read_text().splitlines() == lines
 
 
+def add_apps(home: Path) -> dict[str, str]:
+    """Put the three apps there, with only iTerm2 from brew; returns the env that tells where brew
+    keeps its records."""
+    for app in ("Claude", "Docker", "iTerm"):
+        (home / f"Applications/{app}.app").mkdir(parents=True)
+    (home / "brew/Caskroom/iterm2").mkdir(parents=True)
+    return {"HOMEBREW_PREFIX": str(home / "brew")}
+
+
+@pytest.mark.parametrize("args", [[], ["--upgrade"]], ids=["install", "upgrade"])
+def test_brew_gets_no_app_that_was_installed_by_hand(home, args):
+    env = add_apps(home)
+    args = ["install_pkgs_for_darwin", "--only", "ai,apps", *args]
+    result = run_install_sh(DARWIN_PKGS_SCRIPT, home, *args, env=env)
+    assert result.returncode == 0, result.stderr
+    casks = ["claude-code@latest", "copilot-cli", "iterm2"]
+    assert (home / "Brewfile").read_text().splitlines() == [f'cask "{name}"' for name in casks]
+
+
 def test_brew_updates_once_per_run(home):
     script = DARWIN_PKGS_SCRIPT + "install_pkgs_for_darwin\n"
     result = run_install_sh(script, home, "install_brew_basics_for_darwin", "--upgrade")
@@ -1703,6 +1728,7 @@ brew() {
         "list --cask --versions") printf 'claude 20.3155.1,36341367\\n' ;;
     esac
 }
+defaults() { [[ "$*" == "read ${HOME}/Applications/Docker.app/Contents/Info "* ]] && echo 4.95.0; }
 dpkg-query() {
     [[ " $* " == *" fd-find "* ]] || return 1
     printf 'installed apt:%s\\n' "git 1:2.43.0-1ubuntu7.3" "bat 0.24.0+ds-1"
@@ -1729,7 +1755,17 @@ installed_sources
 @pytest.mark.parametrize(
     ("os_name", "expected"),
     [
-        ("Darwin", ["brew:bash-completion 1.3", "brew:fd 10.5.2", "cask:claude 20.3155.1"]),
+        (
+            "Darwin",
+            [
+                "brew:bash-completion 1.3",
+                "brew:fd 10.5.2",
+                "cask:claude 20.3155.1",
+                # installed by hand, one with a version that cannot be read
+                "cask:docker-desktop 4.95.0",
+                "cask:iterm2 -",
+            ],
+        ),
         (
             "Linux",
             [
@@ -1754,8 +1790,12 @@ def test_installed_sources(tmp_path, home, os_name, expected):
     font.mkdir(parents=True)
     (font / ".release").write_text("v3.5.1\n")
     (home / ".oh-my-zsh/.git").mkdir(parents=True)
+    for app in ("Claude", "Docker", "iTerm"):
+        (home / f"Applications/{app}.app").mkdir(parents=True)
+    (home / "brew/Caskroom/claude").mkdir(parents=True)
+    env = {"HOMEBREW_PREFIX": str(home / "brew")}
 
-    result = run_install_sh(INSTALLED_SOURCES_SCRIPT, home, os_name, str(release_bin))
+    result = run_install_sh(INSTALLED_SOURCES_SCRIPT, home, os_name, str(release_bin), env=env)
 
     installed = set(result.stdout.splitlines())
     everywhere = {
@@ -1856,6 +1896,63 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
         assert heading == f"==> App-env-installer: {mode} on macOS"
         changes = rest.index("steps: 7") + 1
         assert rest[changes : changes + 3] == ["", "    Installed (1):", "      fd 10.5.2"]
+
+
+SKIPPED_APPS = """
+    Skipped, because these apps were installed by hand, not by Homebrew:
+{apps}
+    install.sh does not change or upgrade them; update them in the app itself.
+"""
+
+
+@pytest.mark.parametrize(
+    ("args", "apps"),
+    [
+        (["--list"], ["Claude Desktop            {home}/Applications/Claude.app"]),
+        (
+            ["--with", "apps", "--dry-run"],
+            [
+                "Claude Desktop            {home}/Applications/Claude.app",
+                "Docker Desktop 4.95.0     {home}/Applications/Docker.app",
+            ],
+        ),
+        # those of this run only
+        (["--skip", "ai", "--list"], []),
+    ],
+    ids=["list", "with-apps", "skip"],
+)
+def test_main_names_the_apps_that_were_installed_by_hand(tmp_path, home, args, apps):
+    env = add_apps(home)
+    versions = (
+        'installed_sources() { printf "%s\\n" "cask:claude -" "cask:docker-desktop 4.95.0"; }'
+    )
+    script = MAIN_SCRIPT.replace("run_steps()", f"{versions}\nrun_steps()")
+    path = tool_path(tmp_path, "cat", "dirname", "mktemp", "rm")
+    result = run_install_sh(script, home, path, *args, env=env)
+    assert result.returncode == 0, result.stderr
+    if apps:
+        lines = "\n".join(f"      {app.format(home=home)}" for app in apps)
+        assert SKIPPED_APPS.format(apps=lines) in result.stdout
+        # they count as installed
+        assert "      + Claude Desktop" not in result.stdout
+    else:
+        assert "Skipped" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--upgrade"], ["--dry-run"]], ids=lambda args: " ".join(args)
+)
+def test_main_stops_when_there_is_nothing_to_install(tmp_path, home, args):
+    env = add_apps(home)
+    # now brew has none of them
+    (home / "brew/Caskroom/iterm2").rmdir()
+    versions = 'installed_sources() { printf "%s 1.0\\n" ${ITEM_SOURCES[*]}; }'
+    script = MAIN_SCRIPT.replace("run_steps()", f"{versions}\nrun_steps()")
+    path = tool_path(tmp_path, "cat", "dirname", "mktemp", "rm")
+    result = run_install_sh(script, home, path, "--only", "apps", *args, env=env)
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout.endswith("in the app itself.\n\n==> Nothing to install.\n")
+    assert "steps:" not in result.stdout
 
 
 @pytest.mark.parametrize(
