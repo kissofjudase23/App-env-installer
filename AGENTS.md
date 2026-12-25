@@ -15,13 +15,13 @@ Two-stage install: [install.sh](install.sh) (macOS/Ubuntu) or [install.ps1](inst
 | macOS packages / casks / fonts | [packages/Brewfile](packages/Brewfile) |
 | Ubuntu packages | [packages/apt-packages.txt](packages/apt-packages.txt) (`#` comments allowed) |
 | Windows packages | [packages/winget-packages.json](packages/winget-packages.json) (`winget import` format; check IDs with `winget show --id <id> --exact`) |
-| What each package is for (printed before an install and by `--list` / `-List`) | [packages/catalog.txt](packages/catalog.txt): update it with every change to a package list, `go_tools`, `nerd_fonts` or `git_repos` in `config.yaml`, or a tool the installers fetch themselves ([tests/test_catalog.py](tests/test_catalog.py) fails otherwise); ASCII only |
+| What each package is for (printed before an install and by `--list` / `-List`) and its group (`--skip` / `--only`) | [packages/catalog.txt](packages/catalog.txt): update it with every change to a package list, `go_tools`, `nerd_fonts` or `git_repos` in `config.yaml`, or a tool the installers fetch themselves ([tests/test_catalog.py](tests/test_catalog.py) fails otherwise); ASCII only. The PowerShell modules (`pwsh:`) are listed only there |
 | Opt-in cloud CLIs (`--cloud` / `-Cloud` / `CLOUD=1`) | [packages/Brewfile.cloud](packages/Brewfile.cloud), [packages/apt-cloud-packages.txt](packages/apt-cloud-packages.txt) (+ the apt repos and AWS installer in `install.sh`), [packages/winget-cloud-packages.json](packages/winget-cloud-packages.json); docs in [docs/configuration.md](docs/configuration.md#optional-cloud-clis) |
 | Dotfile links/stubs, git repos to clone, Linux/Windows Nerd Fonts | [config.yaml](config.yaml) (`src` relative to repo, `dst` relative to `base`; optional `os`, `base`, `stub`) |
 | `install.py` tests | [tests/](tests/) (pytest; `Installer` takes `home`/`base_dirs`/`ConfigMgr` so tests use `tmp_path`, never the real `$HOME`; symlink tests skip where symlinks need privileges) |
 | Shell tests | [tests/test_shell.py](tests/test_shell.py) (dotfile smoke tests in clean `bash --norc` (also `-i`) / `zsh -f` with a temp `$HOME`, plus unit tests of the `source`d `install.sh` functions; skipped when the shell is missing and on Windows) |
-| PowerShell tests | [tests/test_powershell.py](tests/test_powershell.py) (`profile.ps1` smoke tests with `pwsh -NoProfile` and a temp `USERPROFILE`, plus unit tests of the dot-sourced `install.ps1`; skipped without `pwsh`, so `make check` on a machine without it does not run them; on macOS pinned to one xdist worker by the scheduler in [tests/conftest.py](tests/conftest.py) (pytest 9.2 broke xdist's `xdist_group` mark) because concurrent pwsh startups crash there, and `run_pwsh` retries a pwsh that still dies from a signal; outside Windows `run_pwsh` shares one module analysis cache per worker instead of rebuilding it under each test's `HOME`, and it opts out of pwsh telemetry) |
-| Package catalog tests | [tests/test_catalog.py](tests/test_catalog.py) (every installed package is described exactly once, and fits 80 columns) |
+| PowerShell tests | [tests/test_powershell.py](tests/test_powershell.py) (`profile.ps1` smoke tests with `pwsh -NoProfile` and a temp `USERPROFILE`, plus unit tests of the dot-sourced `install.ps1`; skipped without `pwsh`, so `make check` on a machine without it does not run them; on macOS pinned to one xdist worker by the scheduler in [tests/conftest.py](tests/conftest.py) (pytest 9.2 broke xdist's `xdist_group` mark) because concurrent pwsh startups crash there, and `run_pwsh` retries a pwsh that still dies from a signal; `run_pwsh` shares one module analysis cache per worker instead of rebuilding it under each test's home, and it opts out of pwsh telemetry) |
+| Package catalog tests | [tests/test_catalog.py](tests/test_catalog.py) (every installed package is described exactly once, and fits 80 columns; the core group has what the installers need) |
 | Config file parse checks | [tests/test_assets.py](tests/test_assets.py) (`gitconfig` via `git config --list`, `starship.toml` via `tomllib`, `tmux.conf` via `tmux source-file -n`, `vimrc.vim` loaded by vim and nvim with a stub vim-plug; skipped when the tool is missing) |
 | PowerShell lint rules | [PSScriptAnalyzerSettings.psd1](PSScriptAnalyzerSettings.psd1) |
 | Line endings | [.gitattributes](.gitattributes) (LF everywhere) |
@@ -43,7 +43,7 @@ Two-stage install: [install.sh](install.sh) (macOS/Ubuntu) or [install.ps1](inst
 | Agent instructions (all tools) | this file, [AGENTS.md](AGENTS.md) |
 | Tool-specific agent config | [CLAUDE.md](CLAUDE.md) + [.claude/settings.json](.claude/settings.json) + [.claude/skills/](.claude/skills/) (Claude Code), [.vscode/settings.json](.vscode/settings.json) (Copilot in VS Code) |
 
-Untracked, per-machine files (never commit their contents): `~/.shell_local` / `~/.shell_local.ps1` on Windows (e.g. `USE_CORP_PROXY=1`, `CORP_PROXY_URL`, `CORP_NO_PROXY`), `~/.gitconfig.local` (git `[user]`).
+Untracked, per-machine files (never commit their contents): `~/.shell_local` / `~/.shell_local.ps1` on Windows (e.g. `USE_CORP_PROXY=1`, `CORP_PROXY_URL`, `CORP_NO_PROXY`), `~/.gitconfig.local` (git `[user]`), `~/.config/app-env-installer/groups` (the package groups chosen in the installer's menu).
 
 ## Critical gotchas
 
@@ -94,6 +94,7 @@ Never run `install.sh`, `install.ps1`, `make install`, `make upgrade`, `make go_
 - CI:
   - [ci.yml](.github/workflows/ci.yml) runs ruff, pytest and the dry run on ubuntu + macos + windows; shellcheck, shfmt and actionlint on ubuntu only, PSScriptAnalyzer on windows only.
   - The real installs run only in [install-ubuntu.yml](.github/workflows/install-ubuntu.yml), [install-macos.yml](.github/workflows/install-macos.yml) and [install-windows.yml](.github/workflows/install-windows.yml):
+    - All three start with a dry run and write a log of the upgrade run.
     - install-ubuntu: `install.sh --cloud`, then `--upgrade --cloud`, `make go_upgrade cloud_upgrade` and `make check`, in Ubuntu 24.04 and 26.04 containers on x64 and arm64 runners.
     - install-macos: `install.sh --cloud`, then `--upgrade --cloud` and `make go_upgrade cloud_upgrade`, on a macOS runner.
     - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud`, `make go_upgrade cloud_upgrade` (with an older gcloud put back first, which it must upgrade) and `make check`, on a Windows runner.

@@ -29,11 +29,11 @@ install: ##w Full bootstrap: winget packages, Python via uv (.python-version), i
 upgrade: ##w Like install, but also upgrade what is already installed (install.ps1 -Upgrade; see docs/configuration.md#updating)
 	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade $(if $(filter 1,$(CLOUD)),-Cloud)
 
-go_upgrade: ##w Upgrade only Go, then the Go tools (install.ps1 -Upgrade -Only Go)
-	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only Go
+go_upgrade: ##w Upgrade only Go, then the Go tools (install.ps1 -Upgrade -Only go)
+	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only go
 
-cloud_upgrade: ##w Upgrade only the cloud CLIs (aws, az, gcloud, terraform), installing missing ones (install.ps1 -Upgrade -Only Cloud)
-	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only Cloud
+cloud_upgrade: ##w Upgrade only the cloud CLIs (aws, az, gcloud, terraform), installing missing ones (install.ps1 -Upgrade -Only cloud)
+	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Only cloud
 else
 help: ##u Show available targets and their descriptions (default target)
 	@grep -E '^[a-zA-Z_-]+:.*##u? ' $(MAKEFILE_LIST) | \

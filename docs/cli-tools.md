@@ -16,8 +16,8 @@ them together. Each tool has full docs at `<tool> --help` and on its project pag
 | [delta](https://github.com/dandavison/delta) | git's `less` pager | Brewfile `git-delta` | GitHub release → `/usr/local/bin/delta` | winget |
 | [jq](https://jqlang.org/) | JSON processing | Brewfile | apt | winget |
 | [gron](https://github.com/tomnomnom/gron) | grepping JSON | Brewfile | apt | — |
-| [yq](https://github.com/mikefarah/yq) | YAML processing | `go_tools` | `go_tools` | `go_tools` |
-| [actionlint](https://github.com/rhysd/actionlint) | GitHub Actions workflow checks | `go_tools` | `go_tools` | `go_tools` |
+| [yq](https://github.com/mikefarah/yq) | YAML processing | Brewfile | GitHub release → `/usr/local/bin/yq` | winget |
+| [actionlint](https://github.com/rhysd/actionlint) | GitHub Actions workflow checks | Brewfile | GitHub release → `/usr/local/bin/actionlint` | winget |
 | [direnv](https://direnv.net/) | per-directory environment variables | Brewfile | apt | — |
 | [gh](https://cli.github.com/) | GitHub web UI | Brewfile | official apt repo | winget |
 | [btop](https://github.com/aristocratos/btop) | `top`, `htop` | Brewfile | apt | — |

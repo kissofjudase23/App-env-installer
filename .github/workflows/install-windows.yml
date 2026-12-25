@@ -54,11 +54,24 @@ jobs:
 
       # Windows PowerShell 5.1, as on a fresh machine without pwsh; -Cloud also covers the
       # optional cloud CLIs, and the default path is a subset of it
+      - name: Dry run
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Cloud -DryRun
+
       - name: Install
         run: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Cloud
 
+      # Now the dry run has the Python that it asks about the dotfiles
       - name: Re-run with -Upgrade
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Cloud
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Cloud -DryRun
+          if ($LASTEXITCODE -ne 0) { throw 'the dry run failed' }
+          $log = "$env:RUNNER_TEMP\install.log"
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Upgrade -Cloud -Log $log
+          if ($LASTEXITCODE -ne 0) { throw 'install.ps1 -Upgrade failed' }
+          # Printed by install.py, so the log also has the output of native commands
+          foreach ($line in 'install\.py done', '^==> Done in') {
+            if (-not (Select-String $line $log -Quiet)) { throw "'$line' is not in the log" }
+          }
 
       - name: Upgrade only Go, then only the cloud CLIs
         run: |
@@ -79,8 +92,9 @@ jobs:
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
             [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:Path"
-          foreach ($tool in 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go', 'jq',
-              'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'zoxide') {
+          foreach ($tool in 'actionlint', 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go', 'jq',
+              'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'yq',
+              'zoxide') {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool not on PATH" }
           }
           # An MSIX app, so not on PATH like the tools above

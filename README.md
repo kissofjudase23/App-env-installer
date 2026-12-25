@@ -33,7 +33,7 @@ cd App-env-installer
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-To see every package and what it is for before installing anything, run `bash install.sh --list` (Windows: `install.ps1 -List`). Installs and upgrades print the same list first.
+It first asks which groups of packages to install; press Enter for the default ones. `--skip ai,fonts` and `--only git,search` choose them on the command line, and `-y` (`-Yes`) skips the question ([details](docs/configuration.md#choosing-groups)). To see every package and what it is for without installing anything, run `bash install.sh --list` (Windows: `install.ps1 -List`); `--dry-run` (`-DryRun`) also shows the steps ([details](docs/configuration.md#dry-run-and-log)).
 
 ## How it works
 
@@ -51,7 +51,7 @@ Both stages are idempotent and can be re-run safely: a re-run only installs what
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) – `config.yaml`, dotfiles linked, manual `install.py` usage, updating, uninstalling, per-machine settings, git identity
+- [Configuration](docs/configuration.md) – `config.yaml`, dotfiles linked, manual `install.py` usage, choosing package groups, updating, uninstalling, per-machine settings, git identity
 - [Shell, Go and Editor](docs/shell.md) – zsh/oh-my-zsh, starship, PowerShell profile, Go toolchains, Vim/Neovim
 - [CLI tools](docs/cli-tools.md) – eza, fd, bat, ripgrep, fzf, zoxide, delta, jq, gh, network tools
 - [Development](docs/development.md) – make targets, tests, CI, measuring performance

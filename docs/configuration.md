@@ -11,7 +11,7 @@
 | `git_repos`  | Repositories to clone (oh-my-zsh)                            |
 | `dotfiles`   | Files in `assets/` to link into `$HOME`                      |
 | `nerd_fonts` | Nerd Fonts release archives installed on Linux and Windows (Meslo, Mononoki) |
-| `go_tools`   | Packages installed with `go install` (gopls, goimports, dlv, yq, actionlint) |
+| `go_tools`   | Packages installed with `go install` (gopls, goimports, dlv) |
 
 `dotfiles` and `git_repos` entries take `src` and `dst` plus optional keys:
 
@@ -25,7 +25,7 @@
 
 Any other key is rejected, so a typo such as `oss:` fails before anything is installed.
 
-OS packages live in [packages/](../packages): [Brewfile](../packages/Brewfile) (macOS), [apt-packages.txt](../packages/apt-packages.txt) (Ubuntu), [winget-packages.json](../packages/winget-packages.json) (Windows).
+OS packages live in [packages/](../packages): [Brewfile](../packages/Brewfile) (macOS), [apt-packages.txt](../packages/apt-packages.txt) (Ubuntu), [winget-packages.json](../packages/winget-packages.json) (Windows). To install only some of them on one machine, [choose groups](#choosing-groups) instead of editing these files.
 
 ## Dotfiles Linked
 
@@ -67,20 +67,80 @@ Run these from inside the repo, where `uv` finds the project and its dependencie
 
 ## Package list
 
-Before their steps, `install.sh` and `install.ps1` print the packages they cover, grouped and with what each is for. To see only that list, without installing anything:
+Before their steps, `install.sh` and `install.ps1` print the packages they cover, grouped, with the installed version and what each is for; `+` marks those that are not installed yet. To see only that list, without installing anything:
 
 ```bash
 bash install.sh --list              # or: make list
 bash install.sh --list --cloud      # with the cloud CLIs; or: make list CLOUD=1
 ```
 
-On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. `--only go` and `--only cloud` narrow the list as they narrow the install. It shows everything the run covers, whether or not you already have it.
+On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. After the steps, a run also lists what it installed and which versions it upgraded.
 
-The descriptions come from [packages/catalog.txt](../packages/catalog.txt), which only describes: what gets installed is up to the package files, `config.yaml` and the installers. When you add or remove a package there, change its line in `catalog.txt` too; a test fails when the two differ.
+"Installed" means by the package manager of that OS (`brew`, `apt`, `winget`), `go install`, or the installers themselves: on macOS, an app you put into `/Applications` by hand has a `+` too.
+
+The groups and descriptions come from [packages/catalog.txt](../packages/catalog.txt). When you add a package to a package file or `config.yaml`, or remove one, change its line in `catalog.txt` too; a test fails when the two differ.
+
+## Dry run and log
+
+`--dry-run` (`-DryRun`) prints the package list, the steps of the run and what `install.py` would do about the dotfiles, git repos, fonts and Go tools, and changes nothing. Before the first install, the `install.py` part is missing: it needs the Python that the installer sets up.
+
+`--log FILE` (`-Log file`) also adds the output to a file:
+
+```bash
+bash install.sh --upgrade --dry-run
+bash install.sh --upgrade --log ~/install.log
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -DryRun
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Log "$HOME\install.log"
+```
+
+In a run with a log, Homebrew, winget and the other tools do not write to the terminal themselves, so they show no colors and less progress. The log contains paths with your user name, and on Windows also the name of the computer: check it before you share it.
+
+## Choosing groups
+
+On a terminal, `bash install.sh` (Windows: `install.ps1`) without options first asks which groups of packages to install:
+
+```text
+    Groups to install (+ is not installed yet, core is always included):
+
+        [x] core    git, uv, jq
+      1 [x] shell   dotfiles, zsh, oh-my-zsh, bash-completion, starship, tmux,
+                    direnv
+      2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
+      ...
+     10 [ ] cloud   +aws, +az, +gcloud, +terraform
+
+    Type numbers to switch groups, l to list the packages or q to quit.
+    Press Enter to install:
+```
+
+Later runs, upgrades included, use the same groups: `~/.config/app-env-installer/groups` keeps how they differ from the default ones. Run the installer without options to change them, or delete that file to go back to the default groups. Any option skips the question, e.g. `-y` (`-Yes`), and so does a run in CI or without a terminal.
+
+To choose for one run only, pass the names of the groups:
+
+```bash
+bash install.sh --skip ai,fonts          # everything but these
+bash install.sh --only git,search        # only these
+bash install.sh --upgrade --only go      # with --upgrade, also upgrade them
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Only git,search
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Only go
+```
+
+- Add `--list` (`-List`) to see what a choice covers without installing it.
+- `core` has the tools the installers and `make` targets need. It cannot be skipped, and `--only` adds what is missing of it.
+- `shell` includes the dotfiles, oh-my-zsh and, on macOS and Ubuntu, making zsh the login shell. `go` includes the Go tools.
+- `cloud` is only installed on request: in the menu, with `--cloud` or with `--only cloud` ([details](#optional-cloud-clis)).
+- Leaving a group out never uninstalls it.
 
 ## Optional cloud CLIs
 
-`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request:
+`aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request (`--only cloud` installs nothing else):
 
 ```bash
 bash install.sh --cloud              # or: make install CLOUD=1
@@ -98,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Cloud    # or: 
 | Ubuntu | [packages/apt-cloud-packages.txt](../packages/apt-cloud-packages.txt), from the Microsoft (`az`), Google (`gcloud`) and HashiCorp (`terraform`) apt repos; while a vendor has not published the running Ubuntu release yet, `install.sh` uses its `noble` (24.04) suite. `aws` comes from AWS's official installer, into `/usr/local/aws-cli` (linked as `/usr/local/bin/aws`) |
 | Windows | [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) |
 
-The flag is not remembered: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
+The flag counts for one run: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are, unless you chose `cloud` in the [menu](#choosing-groups), which is remembered. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).
 
 ## Updating
 
@@ -112,7 +172,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
-| fzf, eza, delta, starship, Neovim (Ubuntu) | Installs eza, delta and starship when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
+| fzf, eza, delta, starship, yq, actionlint, Neovim (Ubuntu) | Installs eza, delta, starship, yq and actionlint when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
 | Go in `/usr/local/go` (Ubuntu) | Installs it if `go` is missing or older than 1.21 | Same, because projects get newer Go versions through `GOTOOLCHAIN`; `make go_upgrade` ([below](#upgrading-only-go-or-only-the-cloud-clis)) replaces it with the latest release |
 | Go tools | Installs those missing from the Go bin directory (`go env GOBIN`, or `bin` under the first `GOPATH` entry; default `~/go/bin`) | Also rebuilds installed ones whose module is older than the version in `config.yaml` (e.g. `@latest`, looked up with one `go list -m`) or that an older Go built; up-to-date ones are skipped |
 | Cloud CLIs, only with `--cloud` (`-Cloud`) ([details](#optional-cloud-clis)) | Installs missing ones; on Ubuntu, the AWS CLI when `/usr/local/bin/aws` is missing | Also upgrades them; on Ubuntu, reinstalls the latest AWS CLI; on Windows, `gcloud` upgrades [through its own updater](windows.md#installation) |
@@ -121,12 +181,12 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 
 ### Upgrading only Go or only the cloud CLIs
 
-On a machine that is already set up, these run just that part of `--upgrade`, without going through all the other packages first:
+These run just that part of `--upgrade`, without going through all the other packages first ([`--only`](#choosing-groups) does the same for any group):
 
 | Command | What it does | Runs |
 | --- | --- | --- |
-| `make go_upgrade` | Upgrades Go (on Ubuntu, replaces `/usr/local/go` with the latest release from go.dev), then rebuilds the outdated Go tools | `bash install.sh --upgrade --only go`, `install.ps1 -Upgrade -Only Go` |
-| `make cloud_upgrade` | Upgrades `aws`, `az`, `gcloud` and `terraform`, and installs those that are missing | `bash install.sh --upgrade --only cloud`, `install.ps1 -Upgrade -Only Cloud` |
+| `make go_upgrade` | Upgrades Go (on Ubuntu, replaces `/usr/local/go` with the latest release from go.dev), then rebuilds the outdated Go tools | `bash install.sh --upgrade --only go`, `install.ps1 -Upgrade -Only go` |
+| `make cloud_upgrade` | Upgrades `aws`, `az`, `gcloud` and `terraform`, and installs those that are missing | `bash install.sh --upgrade --only cloud`, `install.ps1 -Upgrade -Only cloud` |
 
 ### What you update yourself
 
@@ -156,12 +216,13 @@ Symlinks (macOS, Linux) and stubs (Windows) point at absolute paths in this repo
 
 | OS | What | Remove with |
 | --- | --- | --- |
+| All | The [groups you chose](#choosing-groups) | `rm -r ~/.config/app-env-installer` |
 | macOS, Linux | oh-my-zsh | `rm -rf ~/.oh-my-zsh` |
 | All | Vim / Neovim plugins and Vim's undo history | `rm -rf ~/.vim` (Neovim's copy of vim-plug lives in `stdpath('data')/site/autoload`) |
 | All | Go tools | Delete them from `$(go env GOPATH)/bin` |
 | All | Python installed by uv | `uv python uninstall --all` |
 | Linux | Nerd Fonts | `rm -rf ~/.local/share/fonts/NerdFonts && fc-cache -f` |
-| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
+| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,yq,actionlint,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
 | Ubuntu | Go bootstrap | `sudo rm -rf /usr/local/go` |
 | Ubuntu | gh apt repository | `sudo rm /etc/apt/keyrings/githubcli-archive-keyring.gpg /etc/apt/sources.list.d/github-cli.list` |
 | Ubuntu | Cloud CLI apt repositories (`--cloud`) | `sudo rm /etc/apt/sources.list.d/{azure-cli,google-cloud-sdk,hashicorp}.list /etc/apt/keyrings/{microsoft,cloud.google,hashicorp}.asc` |

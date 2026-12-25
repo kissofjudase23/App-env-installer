@@ -12,10 +12,31 @@ trap 'on_error $? ${LINENO}' ERR
 
 UPGRADE=0
 CLOUD=0
-# go or cloud: run only that part (--only)
+# Space-separated groups: run only these (--only), or all but these (--skip)
 ONLY=""
-# Only show the packages (--list)
+SKIP=""
+# Only show the packages (--list), or also the steps and what install.py would do (--dry-run)
 LIST=0
+DRY_RUN=0
+# Also write the output to this file (--log)
+LOG_FILE=""
+# How the groups differ from the default ones, e.g. " -ai +cloud": as saved by the menu, and --cloud
+CHOICE=""
+CHOICE_FILE="${HOME}/.config/app-env-installer/groups"
+# The groups of packages/catalog.txt (read_catalog); GROUP_WHEN is "optional" or empty
+GROUP_IDS=()
+GROUP_TITLES=()
+GROUP_WHEN=()
+# Its items without those that this OS does not install; ITEM_GROUPS has indexes into GROUP_IDS
+ITEM_GROUPS=()
+ITEM_NAMES=()
+ITEM_DESCS=()
+ITEM_SOURCES=()
+# Its installed version, "-" when that is unknown, empty when it is missing (read_versions)
+ITEM_VERSIONS=()
+# The groups of this run and the sources of their packages, each between spaces
+RUN_GROUPS=" "
+RUN_SOURCES=" "
 # "function|Title" steps plan_steps picks for main
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error and on_exit
@@ -23,6 +44,8 @@ CURRENT_STEP=""
 # When that step started, and the seconds each step before it took
 STEP_START=0
 STEP_SECONDS=()
+# Set once setup_brew has run
+BREW_READY=0
 # The background Go tools build (start_go_tools) and its output
 GO_TOOLS_PID=""
 GO_TOOLS_LOG=""
@@ -47,13 +70,24 @@ CURL_RETRY=(--retry 3 --connect-timeout 10)
 
 ####### Output, arguments and shared helpers #######
 
-# Bold cyan on a terminal; plain when piped (CI logs) or NO_COLOR is set
-function heading() {
-    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[1;36m%s\033[0m\n' "$1"
+# Whether to print colors: on a terminal, but not when piped (CI logs) or when NO_COLOR is set
+COLOR=0
+if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    COLOR=1
+fi
+
+# Print $2 in color $1
+function paint() {
+    if ((COLOR == 1)); then
+        printf '\033[%sm%s\033[0m' "$1" "$2"
     else
-        printf '%s\n' "$1"
+        printf '%s' "$2"
     fi
+}
+
+function heading() {
+    paint "1;36" "$1"
+    echo
 }
 
 # $1 seconds as 1m5s
@@ -64,33 +98,52 @@ function duration() {
 # Print how each "function|Title" argument ended. STEP_SECONDS has one entry per step that ran,
 # the last of them the failed one while CURRENT_STEP is set
 function print_summary() {
-    local step state took i=0 ran=${#STEP_SECONDS[@]}
+    local step state color took i=0 ran=${#STEP_SECONDS[@]}
     echo
     echo "    Summary:"
     for step in "$@"; do
-        state="not run" took=""
+        state="not run" color=33 took=""
         if ((i < ran)); then
-            state="done" took="$(duration "${STEP_SECONDS[i]}")"
+            state="done   " color=32 took="$(duration "${STEP_SECONDS[i]}")"
         fi
         i=$((i + 1))
         if ((i == ran)) && [[ -n "${CURRENT_STEP}" ]]; then
-            state="failed"
+            state="failed " color=31
         fi
-        printf '      %2d. %-7s  %6s  %s\n' "${i}" "${state}" "${took}" "${step#*|}"
+        printf '      %2d. ' "${i}"
+        paint "${color}" "${state}"
+        printf '  %6s  %s\n' "${took}" "${step#*|}"
     done
 }
 
-# Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
-# how long it took, then the summary (on_exit prints it when a step fails)
-function run_steps() {
-    local step i=0 total=$#
+# Print the arguments after $1 as a list behind $1, wrapped to 80 columns
+function print_list() {
+    local prefix="$1" item line=""
+    shift
+    for item in "$@"; do
+        if [[ -n "${line}" ]] && ((${#prefix} + ${#line} + ${#item} > 77)); then
+            echo "${prefix}${line},"
+            prefix="${prefix//?/ }"
+            line=""
+        fi
+        line+="${line:+, }${item}"
+    done
+    echo "${prefix}${line}"
+}
+
+function print_plan() {
+    local step i=0
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
         echo "      ${i}. ${step#*|}"
     done
+}
 
-    i=0
+# Run each "function|Title" argument under a "==> [i/N] Title" heading and print how long it took,
+# then the summary (on_exit prints it when a step fails)
+function run_steps() {
+    local step i=0 total=$#
     for step in "$@"; do
         i=$((i + 1))
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
@@ -107,21 +160,30 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud] [--list]
+Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS]
+                       [--list | --dry-run] [--log FILE] [-y]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
+On a terminal and without options, it asks which groups of packages to install
+and remembers the answer for later runs.
 
 Options:
-  --upgrade   Also upgrade what is already installed (packages, release
-              tools, Go tools, Nerd Fonts); without it, only what is
-              missing gets installed. Details: docs/configuration.md#updating
-  --cloud     Also install the cloud CLIs aws, az, gcloud and terraform;
-              pass it together with --upgrade to upgrade them too
-  --only PART Do only this part, on a machine that is already set up:
-              go (Go and the Go tools) or cloud (the cloud CLIs)
-  --list      Show the packages and what each is for, then exit without
-              installing anything; add --cloud to include the cloud CLIs
-  -h, --help  Show this help and exit
+  --upgrade      Also upgrade what is already installed (packages, release
+                 tools, Go tools, Nerd Fonts); without it, only what is
+                 missing gets installed. Details: docs/configuration.md#updating
+  --cloud        Also install the cloud CLIs aws, az, gcloud and terraform;
+                 pass it together with --upgrade to upgrade them too
+  --skip GROUPS  Leave these groups out, e.g. --skip ai,fonts
+  --only GROUPS  Install only these groups, e.g. --only go or --only git,search
+  --list         Show the packages of each group and what they are for, then
+                 exit without installing anything
+  --dry-run      Also show the steps and what they would do to the dotfiles,
+                 then exit without changing anything
+  --log FILE     Also add the output to FILE
+  -y, --yes      Do not ask which groups to install (nor does any other option)
+  -h, --help     Show this help and exit
+
+--list shows the names of the groups in brackets.
 USAGE
 }
 
@@ -138,11 +200,21 @@ function parse_args() {
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
             --list) LIST=1 ;;
-            --only)
-                case "${2:-}" in
-                    go | cloud) ONLY="$2" ;;
-                    *) usage_error "--only takes go or cloud" ;;
-                esac
+            --dry-run) DRY_RUN=1 ;;
+            --log)
+                if [[ -z "${2:-}" || "$2" == -* ]]; then
+                    usage_error "--log takes a file"
+                fi
+                LOG_FILE="$2"
+                shift
+                ;;
+            # menu_wanted wants no arguments at all
+            -y | --yes) ;;
+            --only | --skip)
+                if [[ "${2:-}" != [[:alnum:]]* ]]; then
+                    usage_error "$1 takes a comma-separated list of groups"
+                fi
+                if [[ "$1" == --only ]]; then ONLY+=" ${2//,/ }"; else SKIP+=" ${2//,/ }"; fi
                 shift
                 ;;
             -h | --help)
@@ -154,7 +226,10 @@ function parse_args() {
         shift
     done
     if [[ -n "${ONLY}" ]] && ((CLOUD == 1)); then
-        usage_error "--only and --cloud cannot be combined"
+        usage_error "--only and --cloud cannot be combined; add cloud to the list instead"
+    fi
+    if [[ -n "${ONLY}" && -n "${SKIP}" ]]; then
+        usage_error "--only and --skip cannot be combined"
     fi
 }
 
@@ -210,50 +285,353 @@ function detect_os() {
     esac
 }
 
-####### Package list #######
+####### Groups and packages #######
 
-# Succeeds when the catalog item of group $1 with sources $2 is part of this run
-function in_this_run() {
-    local id
-    case "${ONLY}" in
-        # $2 has the sources of every OS, so direct:go finds Go itself on macOS too
-        go) [[ " $2 " == *" go:"* || " $2 " == *" direct:go "* ]] || return 1 ;;
-        cloud) [[ "$1" == "Cloud CLIs" ]] || return 1 ;;
-        *) ((CLOUD == 1)) || [[ "$1" != "Cloud CLIs" ]] || return 1 ;;
+# Put what earlier runs installed on PATH, which the caller's shell may lack
+function load_env() {
+    case "${DETECTED_OS}" in
+        Darwin) load_brew_env ;;
+        Linux) export PATH="${GO_ROOT}/bin:${HOME}/.local/bin:${PATH}" ;;
     esac
-    for id in $2; do
-        case "${DETECTED_OS}:${id}" in
-            Darwin:brew:* | Darwin:cask:* | Linux:apt:* | Linux:direct:*) return 0 ;;
-            *:go:* | *:repo:* | *:dotfiles:*) return 0 ;;
-            # install.py installs no fonts on WSL, whose terminals use those of Windows
-            Linux:font:*) if ! uname -r | grep -qi microsoft; then return 0; fi ;;
-        esac
-    done
-    return 1
 }
 
-# Print the packages of this run by group, each with what it is for (packages/catalog.txt)
-function show_packages() {
-    local name desc ids group="" shown=""
-    echo "    Packages:"
-    while IFS='|' read -r name desc ids; do
+# Read packages/catalog.txt into the GROUP_ and ITEM_ arrays
+function read_catalog() {
+    local name desc sources source here
+    while IFS='|' read -r name desc sources; do
         # read trims the padding around a column
         read -r name <<< "${name}"
         read -r desc <<< "${desc}"
         case "${name}" in
             "" | "#"*) continue ;;
-            "["*"]")
-                group="${name:1:${#name}-2}"
+            "["*)
+                # [group] Title | optional
+                name="${name#[}"
+                GROUP_IDS+=("${name%%]*}")
+                GROUP_TITLES+=("${name#*] }")
+                GROUP_WHEN+=("${desc}")
                 continue
                 ;;
         esac
-        in_this_run "${group}" "${ids}" || continue
-        if [[ "${group}" != "${shown}" ]]; then
-            echo "      ${group}"
-            shown="${group}"
+        here=""
+        for source in ${sources}; do
+            case "${DETECTED_OS}:${source}" in
+                Darwin:brew:* | Darwin:cask:* | Linux:apt:* | Linux:direct:*) here+=" ${source}" ;;
+                *:go:* | *:repo:* | *:dotfiles:*) here+=" ${source}" ;;
+                # install.py installs no fonts on WSL, whose terminals use those of Windows
+                Linux:font:*) if ! uname -r | grep -qi microsoft; then here+=" ${source}"; fi ;;
+            esac
+        done
+        if [[ -n "${here}" ]]; then
+            ITEM_GROUPS+=("$((${#GROUP_IDS[@]} - 1))")
+            ITEM_NAMES+=("${name}")
+            ITEM_DESCS+=("${desc}")
+            ITEM_SOURCES+=("${here# }")
         fi
-        printf '        %-16s  %s\n' "${name}" "${desc}"
     done < packages/catalog.txt
+}
+
+# Print "source version" for each installed package in the catalog, "-" standing for no version
+function installed_sources() {
+    local source path gobin sources="${ITEM_SOURCES[*]}" debs=()
+    if [[ "${HOME}/.assets" -ef assets ]]; then
+        echo "dotfiles:all -"
+    fi
+    for source in ${sources}; do
+        path="${source#*:}"
+        case "${source}" in
+            apt:*) debs+=("${path}") ;;
+            repo:*) if [[ -d "${HOME}/${path}/.git" ]]; then echo "${source} -"; fi ;;
+            font:*)
+                path="${HOME}/.local/share/fonts/NerdFonts/${path}"
+                if [[ -d "${path}" ]]; then echo "${source} $(sed 's/^v//' "${path}/.release" || echo -)"; fi
+                ;;
+            direct:go) if command -v go > /dev/null; then echo "${source} $(go env GOVERSION | sed 's/^go//')"; fi ;;
+            direct:*)
+                case "${path}" in
+                    fzf | nvim | uv) path="$(command -v "${path}" || true)" ;;
+                    # An older apt copy of the others does not count
+                    *) path="${RELEASE_BIN_DIR}/${path}" ;;
+                esac
+                if [[ -x "${path}" ]]; then echo "${source} $(version_of "${path}" || echo -)"; fi
+                ;;
+        esac
+    done
+    # The Go tools: a line "path <package>", then "mod <module> v1.2.3 <checksum>" for each binary
+    gobin="$(go env GOBIN)"
+    if [[ -z "${gobin}" ]]; then
+        gobin="$(go env GOPATH)"
+        gobin="${gobin%%:*}/bin"
+    fi
+    go version -m "${gobin}" |
+        awk '$1 == "path" {path = $2} $1 == "mod" {print "go:" path, substr($3, 2)}'
+    case "${DETECTED_OS}" in
+        Darwin)
+            # The newest version comes last; 1.3_3 is a revision of 1.3, and a cask may add ,<build>
+            brew list --formula --versions | awk '{sub(/_[0-9]+$/, "", $NF); print "brew:" $1, $NF}'
+            brew list --cask --versions | awk '{sub(/,.*/, "", $NF); print "cask:" $1, $NF}'
+            ;;
+        Linux)
+            # 1:2.43.0-1ubuntu7 is version 2.43.0
+            # shellcheck disable=SC2016 # these are fields for dpkg-query
+            dpkg-query -W -f '${db:Status-Status} apt:${Package} ${Version}\n' "${debs[@]}" |
+                sed -nE 's/^installed (apt:[^ ]+) ([0-9]+:)?([^-+~]*).*/\1 \3/p'
+            ;;
+    esac
+}
+
+# The versions are only shown, so a lookup that fails never stops the run: its items count as missing
+function read_versions() {
+    local installed i source key rest nl=$'\n'
+    installed="$(installed_sources 2> /dev/null)" || true
+    installed="${nl}${installed}${nl}"
+    ITEM_VERSIONS=()
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        ITEM_VERSIONS[i]=""
+        # An item's first source tells its version; brew lists hashicorp/tap/terraform as terraform
+        source="${ITEM_SOURCES[i]%% *}"
+        case "${source}" in brew:*/*) source="brew:${source##*/}" ;; esac
+        key="${nl}${source} "
+        if [[ "${installed}" == *"${key}"* ]]; then
+            rest="${installed#*"${key}"}"
+            ITEM_VERSIONS[i]="${rest%%"${nl}"*}"
+        fi
+    done
+}
+
+# Set CHOICE from what the menu saved in an earlier run
+function read_choice() {
+    local line
+    if [[ ! -f "${CHOICE_FILE}" ]]; then
+        return
+    fi
+    while read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            -core) ;;
+            -* | +*) CHOICE+=" ${line}" ;;
+        esac
+    done < "${CHOICE_FILE}"
+}
+
+# Set RUN_GROUPS from the options and CHOICE
+function select_groups() {
+    local i id given
+    read -r -a given <<< "${ONLY}${SKIP}"
+    for ((i = 0; i < ${#given[@]}; i++)); do
+        if [[ " ${GROUP_IDS[*]} " != *" ${given[i]} "* ]]; then
+            usage_error "Unknown group: ${given[i]} (there are: ${GROUP_IDS[*]})"
+        fi
+    done
+    if [[ "${SKIP} " == *" core "* ]]; then
+        usage_error "The core group cannot be skipped: the installers need it"
+    fi
+
+    if ((CLOUD == 1)); then
+        CHOICE+=" +cloud"
+    fi
+    RUN_GROUPS=" "
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        id="${GROUP_IDS[i]}"
+        if [[ -n "${ONLY}" ]]; then
+            [[ "${ONLY} " == *" ${id} "* ]] || continue
+        elif [[ "${SKIP} " == *" ${id} "* || "${CHOICE} " == *" -${id} "* ]]; then
+            continue
+        elif [[ "${GROUP_WHEN[i]}" == optional && "${CHOICE} " != *" +${id} "* ]]; then
+            continue
+        fi
+        RUN_GROUPS+="${id} "
+    done
+}
+
+# Set RUN_SOURCES from RUN_GROUPS
+function select_sources() {
+    local i id
+    RUN_SOURCES=" "
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        id="${GROUP_IDS[ITEM_GROUPS[i]]}"
+        # The other groups need the core one, so --only adds what is missing of it
+        if in_run "${id}" || [[ "${id}" == core && -z "${ITEM_VERSIONS[i]}" ]]; then
+            RUN_SOURCES+="${ITEM_SOURCES[i]} "
+        fi
+    done
+}
+
+# Succeeds when group $1 is in this run
+function in_run() {
+    [[ "${RUN_GROUPS}" == *" $1 "* ]]
+}
+
+# Succeeds when the package with source $1, e.g. brew:fd, is in this run
+function wanted() {
+    [[ "${RUN_SOURCES}" == *" $1 "* ]]
+}
+
+# Print those of the names after $1 whose source of kind $1 is in this run, as "a, b"
+function wanted_names() {
+    local kind="$1" name names=""
+    shift
+    for name in "$@"; do
+        if wanted "${kind}:${name}"; then names+="${names:+, }${name}"; fi
+    done
+    echo "${names}"
+}
+
+# Print the packages of this run by group, each with its installed version and what it is for
+function show_packages() {
+    local i id version group="" left_out=""
+    echo "    Packages (+ is not installed yet):"
+    for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+        wanted "${ITEM_SOURCES[i]%% *}" || continue
+        if [[ "${ITEM_GROUPS[i]}" != "${group}" ]]; then
+            group="${ITEM_GROUPS[i]}"
+            echo "      ${GROUP_TITLES[group]} [${GROUP_IDS[group]}]"
+        fi
+        version="${ITEM_VERSIONS[i]}"
+        if [[ -n "${version}" ]]; then printf '       '; else paint 32 "      +"; fi
+        version="${version#-}"
+        printf ' %-24s  %s\n' "${ITEM_NAMES[i]}${version:+ ${version}}" "${ITEM_DESCS[i]}"
+    done
+    for id in "${GROUP_IDS[@]}"; do
+        in_run "${id}" || left_out+=" ${id}"
+    done
+    if [[ -z "${ONLY}" && -n "${left_out}" ]]; then
+        echo "    Not in this run:${left_out}"
+    fi
+}
+
+# Succeeds when main, called with $1 arguments, should ask which groups to install
+function menu_wanted() {
+    [[ "$1" == 0 && -t 0 && -t 1 && -z "${CI:-}" ]]
+}
+
+# Print the groups with the IDs $@: whether each is in the run, and its packages. They are numbered
+# from 0, which is core and stays blank, because it cannot be switched off
+function print_menu() {
+    local i id n=0 mark missing names
+    for id in "$@"; do
+        mark=" "
+        if in_run "${id}"; then mark="x"; fi
+        names=()
+        for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
+            if [[ "${GROUP_IDS[ITEM_GROUPS[i]]}" == "${id}" ]]; then
+                missing="+"
+                if [[ -n "${ITEM_VERSIONS[i]}" ]]; then missing=""; fi
+                names+=("${missing}${ITEM_NAMES[i]}")
+            fi
+        done
+        print_list "$(printf '     %2s [%s] %-6s  ' "${n#0}" "${mark}" "${id}")" "${names[@]}"
+        n=$((n + 1))
+    done
+}
+
+# Let the user change RUN_GROUPS, and save it for later runs
+function choose_groups() {
+    local i id menu newlines lines=0 note="" reply words ids=()
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        # Without the groups that have nothing for this OS
+        if [[ " ${ITEM_GROUPS[*]} " == *" ${i} "* ]]; then ids+=("${GROUP_IDS[i]}"); fi
+    done
+
+    while true; do
+        menu=$'\n'"    Groups to install (+ is not installed yet, core is always included):"$'\n\n'
+        menu+="$(print_menu "${ids[@]}")"$'\n\n'"${note}"
+        menu+="    Type numbers to switch groups, l to list the packages or q to quit."
+        if ((COLOR == 1 && lines > 0)); then
+            # Go up and clear, to draw over the last menu
+            printf '\033[%dA\033[J' "${lines}"
+        fi
+        # The menu and the line of the prompt
+        newlines="${menu//[!$'\n']/}"
+        lines=$((${#newlines} + 2))
+        menu="${menu//\[x\]/$(paint 32 "[x]")}"
+        echo "${menu// +/ $(paint 32 +)}"
+        if ! read -r -p "    Press Enter to install: " reply; then
+            echo
+            reply=q
+        fi
+
+        note=""
+        read -r -a words <<< "${reply//,/ }"
+        if ((${#words[@]} == 0)); then
+            break
+        fi
+        for ((i = 0; i < ${#words[@]}; i++)); do
+            id="${words[i]}"
+            case "${id}" in
+                q)
+                    echo "    Nothing was installed."
+                    exit 0
+                    ;;
+                l)
+                    RUN_SOURCES=" ${ITEM_SOURCES[*]} "
+                    echo
+                    show_packages
+                    # The next menu goes below the list
+                    lines=0
+                    continue
+                    ;;
+                [0-9] | [0-9][0-9]) id="${ids[10#${id}]:-${id}}" ;;
+            esac
+            if [[ "${id}" == core ]]; then
+                note+="    The installers need core."$'\n'
+            elif [[ " ${ids[*]} " != *" ${id} "* ]]; then
+                note+="    There is no group ${id}."$'\n'
+            elif in_run "${id}"; then
+                RUN_GROUPS="${RUN_GROUPS/ ${id} / }"
+            else
+                RUN_GROUPS+="${id} "
+            fi
+        done
+    done
+    save_choice
+}
+
+# Keep how RUN_GROUPS differs from the default groups for later runs
+function save_choice() {
+    local i id choice=""
+    for ((i = 0; i < ${#GROUP_IDS[@]}; i++)); do
+        id="${GROUP_IDS[i]}"
+        if [[ "${GROUP_WHEN[i]}" == optional ]]; then
+            if in_run "${id}"; then choice+="+${id}"$'\n'; fi
+        elif ! in_run "${id}"; then
+            choice+="-${id}"$'\n'
+        fi
+    done
+    if [[ -z "${choice}" ]]; then
+        rm -f "${CHOICE_FILE}"
+        return
+    fi
+    mkdir -p "${CHOICE_FILE%/*}"
+    printf '%s' "${choice}" > "${CHOICE_FILE}"
+    echo "    Saved in ~${CHOICE_FILE#"${HOME}"}; later runs use the same groups."
+}
+
+# Print what this run installed and upgraded; $@ is ITEM_VERSIONS from before it
+function print_changes() {
+    local before i=0 now installed=() upgraded=()
+    read_versions
+    for before in "$@"; do
+        now="${ITEM_VERSIONS[i]}"
+        if [[ -n "${now}" && -z "${before}" ]]; then
+            now="${now#-}"
+            installed+=("${ITEM_NAMES[i]}${now:+ ${now}}")
+        elif [[ -n "${now}" && "${now}" != "${before}" ]]; then
+            upgraded+=("${ITEM_NAMES[i]} ${before} -> ${now}")
+        fi
+        i=$((i + 1))
+    done
+    echo
+    if ((${#installed[@]} + ${#upgraded[@]} == 0)); then
+        echo "    No package was installed or upgraded."
+    fi
+    if ((${#installed[@]} > 0)); then
+        echo "    Installed (${#installed[@]}):"
+        print_list "      " "${installed[@]}"
+    fi
+    if ((${#upgraded[@]} > 0)); then
+        echo "    Upgraded (${#upgraded[@]}):"
+        print_list "      " "${upgraded[@]}"
+    fi
 }
 
 ####### GitHub releases (Ubuntu) #######
@@ -309,15 +687,23 @@ function github_latest_tag() {
     github_latest_release "$1" | jq -r '.tag_name'
 }
 
+# The first x.y.z that $1 --version prints
+function version_of() {
+    local output
+    output="$("$1" --version 2> /dev/null)" || return 1
+    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ ]] || return 1
+    echo "${BASH_REMATCH[0]}"
+}
+
 # Succeeds (and says so) when release binary $2 already is the latest release of GitHub repo $1,
-# going by the first x.y.z its --version prints, so --upgrade need not download it again
+# so --upgrade need not download it again
 function release_is_latest() {
-    local repo="$1" binary="$2" tag output
+    local repo="$1" binary="$2" tag version
     [[ -x "${binary}" ]] || return 1
     tag="$(github_latest_tag "${repo}")" || return 1
-    output="$("${binary}" --version 2> /dev/null)" || return 1
-    [[ "${output}" =~ [0-9]+\.[0-9]+\.[0-9]+ && "${BASH_REMATCH[0]}" == "${tag#v}" ]] || return 1
-    echo "${binary##*/} ${BASH_REMATCH[0]} is the latest release, skip"
+    version="$(version_of "${binary}")" || return 1
+    [[ "${version}" == "${tag#v}" ]] || return 1
+    echo "${binary##*/} ${version} is the latest release, skip"
 }
 
 # Succeeds (and says so) when release binary $2 of GitHub repo $1 is installed and should stay:
@@ -326,14 +712,15 @@ function keep_release() {
     [[ -x "$2" ]] && { keep_installed "${2##*/}" || release_is_latest "$1" "$2"; }
 }
 
-# Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2
+# Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2; $4 is its
+# name in the archive when that differs
 function install_github_binary() {
-    local repo="$1" pattern="$2" binary="$3" tmp_dir
+    local repo="$1" pattern="$2" binary="$3" file="${4:-$3}" tmp_dir
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
     github_release_asset "${repo}" "${pattern}" "${tmp_dir}/asset.tar.gz"
     echo "Installing ${binary} ${RELEASE_TAG} to ${RELEASE_BIN_DIR}..."
     tar -C "${tmp_dir}" -xzf "${tmp_dir}/asset.tar.gz"
-    sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${binary}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
+    sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${file}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
 }
 
 ####### Ubuntu #######
@@ -385,10 +772,21 @@ function apt_suite() {
     fi
 }
 
-# apt-get install the packages listed in file $1 (# comments allowed)
+# Print the packages in file $1 (# comments allowed) that are in this run
+function wanted_debs() {
+    local name
+    sed -e 's/#.*//' "$1" | while read -r name; do
+        if [[ -n "${name}" ]] && wanted "apt:${name}"; then echo "${name}"; fi
+    done
+}
+
+# apt-get install the packages in file $1 that are in this run
 function apt_install() {
     local -a pkgs flags=(-y)
-    read -r -d '' -a pkgs < <(sed -e 's/#.*//' "$1") || true
+    read -r -d '' -a pkgs < <(wanted_debs "$1") || true
+    if ((${#pkgs[@]} == 0)); then
+        return
+    fi
     # Without --upgrade only install what is missing, like winget import --no-upgrade
     if ((UPGRADE == 0)); then
         flags+=(--no-upgrade)
@@ -397,20 +795,27 @@ function apt_install() {
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install "${flags[@]}" "${pkgs[@]}"
 }
 
-function install_pkgs_for_ubuntu() {
-    echo "Installing apt packages for Ubuntu..."
-
-    add_gh_apt_repo
-    # One apt-get update for both: install_cloud_pkgs_for_ubuntu installs from these repos later
-    if ((CLOUD == 1)); then
+# One apt-get update for all the repos of this run
+function refresh_apt() {
+    if wanted apt:gh; then
+        add_gh_apt_repo
+    fi
+    if in_run cloud; then
         add_cloud_apt_repos
     fi
     sudo apt-get update -y
-    apt_install packages/apt-packages.txt
+}
 
+function install_pkgs_for_ubuntu() {
+    apt_install packages/apt-packages.txt
+    if wanted direct:uv; then
+        install_uv_for_ubuntu
+    fi
+}
+
+function install_uv_for_ubuntu() {
     # Never let the uv installer edit rc files (they may be symlinks into this repo);
     # common.sh already puts ~/.local/bin on PATH
-    export PATH="${HOME}/.local/bin:${PATH}"
     if ! command -v uv &> /dev/null; then
         echo "Installing uv to ${HOME}/.local/bin..."
         curl -LsSf https://astral.sh/uv/install.sh |
@@ -454,10 +859,9 @@ function go_is_recent_enough() {
 }
 
 function install_go_for_ubuntu() {
-    export PATH="${GO_ROOT}/bin:${PATH}"
     # Bootstrap go only; later versions are fetched by the go command via GOTOOLCHAIN. So a plain
     # --upgrade keeps this one too, and only --upgrade --only go replaces it with the latest.
-    if [[ "${ONLY}:${UPGRADE}" != go:1 ]] && go_is_recent_enough; then
+    if [[ -z "${ONLY}" || "${UPGRADE}" == 0 ]] && go_is_recent_enough; then
         echo "Go $(go env GOVERSION) found, skip bootstrap"
         return
     fi
@@ -493,24 +897,33 @@ function install_release_tools_for_ubuntu() {
 
     # fzf.vim in the vimrc needs 0.63; 24.04's apt fzf (0.44) even lacks `fzf --bash` / `fzf --zsh`
     current="$(command -v fzf &> /dev/null && fzf --version | cut -d' ' -f1 || echo 0)"
-    if ! keep_min_version fzf "${current}" "${FZF_MIN_VERSION}" &&
+    if wanted direct:fzf && ! keep_min_version fzf "${current}" "${FZF_MIN_VERSION}" &&
         ! release_is_latest junegunn/fzf "${RELEASE_BIN_DIR}/fzf"; then
         install_github_binary junegunn/fzf "^fzf-.*-linux_${arch}\\.tar\\.gz$" fzf
     fi
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
+    if wanted direct:eza && ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
         install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
     fi
 
-    if ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
+    if wanted direct:delta && ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
         install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
     fi
 
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
+    if wanted direct:starship && ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
         install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
+    fi
+
+    # apt's yq is a different tool, and apt has no actionlint
+    if wanted direct:yq && ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
+        install_github_binary mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" yq "yq_linux_${arch}"
+    fi
+
+    if wanted direct:actionlint && ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
+        install_github_binary rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$" actionlint
     fi
 }
 
@@ -548,13 +961,6 @@ function add_cloud_apt_repos() {
     add_apt_repo hashicorp hashicorp.asc "${hashicorp}/gpg" "${hashicorp} ${hashicorp_suite} main"
 }
 
-# For --only cloud, which runs no install_pkgs_for_ubuntu
-function refresh_cloud_apt_repos() {
-    add_cloud_apt_repos
-    sudo apt-get update -y
-}
-
-# The apt repos were added before the apt-get update of an earlier step
 function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
@@ -589,21 +995,44 @@ function load_brew_env() {
     done
 }
 
-# One brew bundle of the Brewfiles $@ (stdin without any). Without --upgrade only install what is
-# missing, like winget import --no-upgrade; an explicit --upgrade also wins over
-# HOMEBREW_BUNDLE_NO_UPGRADE
+# Print the Brewfile lines of the packages in this run: with $1 basics those that
+# install_brew_basics_for_darwin takes, with others the rest
+function wanted_brews() {
+    local line kind name part
+    cat packages/Brewfile packages/Brewfile.cloud | while read -r line; do
+        kind="${line%% *}"
+        name="${line#*\"}"
+        name="${name%%\"*}"
+        part=others
+        case "${kind}:${name}" in
+            brew:go | brew:uv | brew:zsh) part=basics ;;
+        esac
+        case "${kind}" in
+            brew | cask) wanted "${kind}:${name}" || continue ;;
+            tap) [[ "${RUN_SOURCES}" == *" brew:${name}/"* ]] || continue ;;
+            *) continue ;;
+        esac
+        if [[ "${part}" == "$1" ]]; then echo "${line}"; fi
+    done
+}
+
+# One brew bundle of the Brewfile on stdin. Without --upgrade only install what is missing, like
+# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
-        cat "$@" | brew bundle install --upgrade --file=-
+        brew bundle install --upgrade --file=-
     else
         # greedy only matters to upgrades, and brew installs a cask that has it on its own, after
         # the batch whose downloads run concurrently
-        cat "$@" | sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
+        sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
     fi
 }
 
-# Homebrew itself; with --upgrade also its package lists
+# Homebrew itself; with --upgrade also its package lists. Only the first call does anything
 function setup_brew() {
+    if ((BREW_READY == 1)); then
+        return
+    fi
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
@@ -615,51 +1044,40 @@ function setup_brew() {
     if ((UPGRADE == 1)); then
         brew update
     fi
+    BREW_READY=1
 }
 
+# Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps the
+# later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
 function install_brew_basics_for_darwin() {
     setup_brew
-    # Go and uv first, so the Go tools build while the rest installs; upgrading go now also keeps
-    # the later brew bundle from replacing it during that build. zsh for change_default_shell_to_zsh
-    grep -E '^brew "(go|uv|zsh)"$' packages/Brewfile | brew_bundle
+    wanted_brews basics | brew_bundle
 }
 
+# One brew bundle installs everything else in one batch, so the cloud casks download alongside
 function install_pkgs_for_darwin() {
-    # One brew bundle installs everything in one batch, so the cloud casks download alongside
-    local brewfiles=(packages/Brewfile)
-    if ((CLOUD == 1)); then
-        brewfiles+=(packages/Brewfile.cloud)
-    fi
+    setup_brew
     # claude-code@latest conflicts with the claude-code cask that an older Brewfile installed
-    if brew list --cask claude-code &> /dev/null; then
+    if wanted cask:claude-code@latest && brew list --cask claude-code &> /dev/null; then
         echo "Replacing the claude-code cask with claude-code@latest..."
         brew uninstall --cask claude-code
     fi
-    brew_bundle "${brewfiles[@]}"
-}
-
-# --only go
-function install_go_for_darwin() {
-    setup_brew
-    grep -E '^brew "go"$' packages/Brewfile | brew_bundle
-}
-
-# --only cloud
-function install_cloud_pkgs_for_darwin() {
-    setup_brew
-    brew_bundle packages/Brewfile.cloud
+    wanted_brews others | brew_bundle
 }
 
 ####### Python, install.py and the background Go tools build #######
 
-# Set up Python, then build the Go tools (install.py -t) in the background, so the compile runs
-# while later steps install packages; wait_go_tools prints its output
-function start_go_tools() {
+function setup_python() {
     # No argument: uv reads the version from .python-version
     uv python install --default
     # Sync once up front, so install.py runs never sync .venv at the same time; runtime
     # deps only, and --inexact keeps the dev group that the first make lint/test/check adds
     uv sync --locked --no-dev --inexact
+}
+
+# Build the Go tools (install.py -t) in the background, so the compile runs while later steps install
+# packages; wait_go_tools prints its output
+function start_go_tools() {
     local args=(-t -y)
     if ((UPGRADE == 1)); then
         args+=(--upgrade)
@@ -689,11 +1107,28 @@ function install_fonts() {
     install_py -f
 }
 
-# --only go: no other step to run meanwhile, so the Go tools build in the foreground
 function run_go_tools() {
-    # uv is there on Ubuntu; the caller's PATH may lack it
-    export PATH="${HOME}/.local/bin:${PATH}"
     install_py -t
+}
+
+# Print what the install.py steps of this run would do. Not through uv, which would set up .venv
+function preview_install_py() {
+    local args=()
+    if in_run shell; then args+=(-d -g); fi
+    if in_run fonts && [[ "${DETECTED_OS}" == Linux ]]; then args+=(-f); fi
+    if in_run go; then args+=(-t); fi
+    if ((${#args[@]} == 0)); then
+        return
+    fi
+    echo
+    if [[ ! -x .venv/bin/python ]]; then
+        echo "    Python is not set up yet, so what install.py would do is not shown."
+        return
+    fi
+    if ((UPGRADE == 1)) && [[ "${args[*]}" == *-[ft]* ]]; then
+        args+=(--upgrade)
+    fi
+    .venv/bin/python install.py "${args[@]}" -y --dry-run
 }
 
 function wait_go_tools() {
@@ -744,73 +1179,79 @@ function change_default_shell_to_zsh() {
 
 ####### Plan and main #######
 
-# Every step goes in STEPS, so the plan printed up front matches what runs
+# Add step $2 ("function|Title") when group $1 is in this run
+function plan_group() {
+    if in_run "$1"; then STEPS+=("$2"); fi
+}
+
+# Every step goes in STEPS, so the plan printed up front matches what runs; those that have nothing
+# to do for the groups of this run stay out.
+# The login shell changes early: it can ask for a password, which should not wait until everything is
+# installed (caching it up front does not help, since brew resets sudo's cached credentials).
 function plan_steps() {
-    local missing="Install missing" latest="Install" go_tools
+    local missing="Install missing" latest="Install" names setup
     if ((UPGRADE == 1)); then
         missing="Install and upgrade" latest="Install the latest"
     fi
-    local ubuntu_cloud=(
-        "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
-        "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
-    )
 
-    case "${ONLY}:${DETECTED_OS}" in
-        go:Darwin) STEPS=("install_go_for_darwin|${missing} Go (packages/Brewfile)") ;;
-        go:Linux) STEPS=("install_go_for_ubuntu|${latest} Go (go.dev)") ;;
-        cloud:Darwin) STEPS=("install_cloud_pkgs_for_darwin|${missing} cloud CLIs (packages/Brewfile.cloud)") ;;
-        cloud:Linux) STEPS=("refresh_cloud_apt_repos|Add and refresh the cloud apt repos" "${ubuntu_cloud[@]}") ;;
-    esac
-    if [[ "${ONLY}" == go ]]; then
-        STEPS+=("run_go_tools|${missing} Go tools (install.py -t)")
+    STEPS=()
+    if [[ "${DETECTED_OS}" == Darwin ]]; then
+        names="$(wanted_names brew go uv zsh)"
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_brew_basics_for_darwin|${missing} ${names} (Homebrew)")
+        fi
+        plan_group shell "change_default_shell_to_zsh|Make zsh the default shell"
+    else
+        if [[ "${RUN_SOURCES}" == *" apt:"* ]]; then
+            STEPS+=("refresh_apt|Add the apt repos and refresh the package lists")
+        fi
+        names="$(wanted_names direct uv)"
+        if [[ -n "$(wanted_debs packages/apt-packages.txt)" ]]; then
+            names="apt packages${names:+ and uv}"
+        fi
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_pkgs_for_ubuntu|${missing} ${names}")
+        fi
+        plan_group shell "change_default_shell_to_zsh|Make zsh the default shell"
+        plan_group search "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
+        plan_group go "install_go_for_ubuntu|Bootstrap Go"
     fi
-    if [[ -n "${ONLY}" ]]; then
+    # The steps that run install.py need it too; on macOS the fonts come from the Brewfile
+    if in_run core || in_run shell || in_run go || { in_run fonts && [[ "${DETECTED_OS}" == Linux ]]; }; then
+        STEPS+=("setup_python|Set up Python")
+    fi
+
+    # The steps from here on run while the Go tools compile
+    setup=${#STEPS[@]}
+    plan_group shell "link_dotfiles|Run install.py (dotfiles, git repos)"
+    if [[ "${DETECTED_OS}" == Darwin ]]; then
+        if [[ -n "$(wanted_brews others)" ]]; then
+            STEPS+=("install_pkgs_for_darwin|${missing} Homebrew packages")
+        fi
+    else
+        names="$(wanted_names direct fzf eza delta starship yq actionlint)"
+        if [[ -n "${names}" ]]; then
+            STEPS+=("install_release_tools_for_ubuntu|${latest} ${names} (GitHub releases)")
+        fi
+        plan_group editor "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
+        plan_group cloud "install_cloud_pkgs_for_ubuntu|${missing} az, gcloud, terraform (vendor apt repos)"
+        plan_group cloud "install_aws_cli_for_ubuntu|${latest} AWS CLI (official installer)"
+        plan_group fonts "install_fonts|Run install.py (fonts)"
+    fi
+    if ! in_run go; then
         return
     fi
-
-    # Steps from start_go_tools to wait_go_tools run while the Go tools compile. The login shell
-    # changes early: it can ask for a password, which should not wait until everything is installed
-    # (caching it up front does not help, since brew resets sudo's cached credentials)
-    local shell="change_default_shell_to_zsh|Make zsh the default shell"
-    local dotfiles="link_dotfiles|Run install.py (dotfiles, git repos)"
-    go_tools="Set up Python, then start building the Go tools in the background (install.py -t)"
-    case "${DETECTED_OS}" in
-        Darwin)
-            local listed="packages/Brewfile"
-            if ((CLOUD == 1)); then
-                listed+=" + Brewfile.cloud"
-            fi
-            STEPS=(
-                "install_brew_basics_for_darwin|${missing} Homebrew, Go, uv and zsh"
-                "${shell}"
-                "start_go_tools|${go_tools}"
-                "${dotfiles}"
-                "install_pkgs_for_darwin|${missing} Homebrew packages (${listed})"
-            )
-            ;;
-        Linux)
-            local apt="apt packages and uv"
-            if ((CLOUD == 1)); then
-                apt+=" (adds the cloud apt repos)"
-            fi
-            STEPS=(
-                "install_pkgs_for_ubuntu|${missing} ${apt}"
-                "${shell}"
-                "link_debian_renamed_tools|Link fdfind / batcat as fd / bat"
-                "install_go_for_ubuntu|Bootstrap Go"
-                "start_go_tools|${go_tools}"
-                "${dotfiles}"
-                "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
-                "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
-            )
-            if ((CLOUD == 1)); then
-                STEPS+=("${ubuntu_cloud[@]}")
-            fi
-            # macOS gets its fonts from the Brewfile
-            STEPS+=("install_fonts|Run install.py (fonts)")
-            ;;
-    esac
-    STEPS+=("wait_go_tools|Wait for the Go tools build")
+    if ((${#STEPS[@]} == setup)); then
+        # Nothing to run meanwhile, so build in the foreground
+        STEPS+=("run_go_tools|${missing} Go tools (install.py -t)")
+    else
+        STEPS=(
+            "${STEPS[@]:0:setup}"
+            "start_go_tools|Start building the Go tools in the background (install.py -t)"
+            "${STEPS[@]:setup}"
+            "wait_go_tools|Wait for the Go tools build"
+        )
+    fi
 }
 
 # main's EXIT trap; CURRENT_STEP is still set when a step failed, called exit or was interrupted
@@ -828,28 +1269,80 @@ function on_exit() {
 
 function main() {
     parse_args "$@"
+    if [[ -z "${LOG_FILE}" ]]; then
+        run_installer $#
+        return
+    fi
+
+    if ! echo "$(date '+%Y-%m-%d %H:%M:%S') install.sh $*" >> "${LOG_FILE}"; then
+        usage_error "Cannot write to ${LOG_FILE}"
+    fi
+    COLOR=0
+    # Without set -e, so that a failed run does not end this shell before it passes on the exit code;
+    # tee -i also logs what a run prints when Ctrl-C ends it
+    set +eo pipefail
+    {
+        set -eo pipefail
+        run_installer $#
+    } 2>&1 | tee -ia "${LOG_FILE}"
+    exit "${PIPESTATUS[0]}"
+}
+
+# The whole run, for a command line with $1 arguments
+function run_installer() {
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
     trap on_exit EXIT
 
     detect_os
-    if ((LIST == 1)); then
-        heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
-        show_packages
-        return
-    fi
-    plan_steps
+    load_env
+    read_catalog
+    read_choice
+    select_groups
 
-    local mode="install" hint=" Open a new terminal to load the shell config."
+    local mode="install" hint="" groups="${RUN_GROUPS# }"
     if ((UPGRADE == 1)); then
         mode="upgrade"
     fi
     if [[ -n "${ONLY}" ]]; then
-        mode+=" only ${ONLY}" hint=""
+        groups="${groups% }"
+        mode+=" only ${groups// /, }"
     fi
-    heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
+    if ((LIST == 1)); then
+        heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
+    elif ((DRY_RUN == 1)); then
+        heading "==> App-env-installer: ${mode} on ${OS_LABEL} (dry run)"
+    else
+        heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
+    fi
+    read_versions
+    if menu_wanted "$1"; then
+        choose_groups
+    elif [[ -z "${ONLY}" && -f "${CHOICE_FILE}" ]]; then
+        echo "    Using the groups saved in ~${CHOICE_FILE#"${HOME}"}."
+        echo "    To change them, run install.sh without options."
+    fi
+    select_sources
     show_packages
+    if ((LIST == 1)); then
+        return
+    fi
+
+    plan_steps
+    print_plan "${STEPS[@]}"
+    if ((DRY_RUN == 1)); then
+        preview_install_py
+        echo
+        heading "==> Dry run: nothing was changed."
+        return
+    fi
+
+    local before=("${ITEM_VERSIONS[@]}")
+    if in_run shell; then
+        hint=" Open a new terminal to load the shell config."
+    fi
     run_steps "${STEPS[@]}"
+    print_changes "${before[@]}"
 
     echo
     heading "==> Done in $(duration "${SECONDS}") (${mode}).${hint}"

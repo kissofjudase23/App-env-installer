@@ -64,11 +64,18 @@ jobs:
           persist-credentials: false
 
       # --cloud also covers the optional cloud CLIs; the default path is a subset of it
+      - name: Dry run
+        run: bash install.sh --cloud --dry-run
+
       - name: Install
         run: bash install.sh --cloud
 
+      # Now the dry run has the Python that it asks about the dotfiles
       - name: Re-run with --upgrade
-        run: bash install.sh --upgrade --cloud
+        run: |
+          bash install.sh --upgrade --cloud --dry-run
+          bash install.sh --upgrade --cloud --log "${RUNNER_TEMP}/install.log"
+          grep '^==> Done in' "${RUNNER_TEMP}/install.log"
 
       - name: Upgrade only Go, then only the cloud CLIs
         run: make go_upgrade cloud_upgrade
@@ -77,7 +84,7 @@ jobs:
         run: |
           source install.sh
           [[ "$(getent passwd root | cut -d: -f7)" == "$(command -v zsh)" ]]
-          zsh -i -c 'for tool in aws az bat curl delta dig eza fd fzf gcloud gh go nc nvim openssl starship terraform uv zoxide; do
+          zsh -i -c 'for tool in actionlint aws az bat curl delta dig eza fd fzf gcloud gh go nc nvim openssl starship terraform uv yq zoxide; do
             command -v "${tool}" > /dev/null || { echo "${tool} not on PATH" >&2; exit 1; }
           done'
           nvim_version="$(zsh -i -c 'nvim --version | head -n1')"

@@ -1,3 +1,4 @@
+brew "actionlint"
 brew "bash-completion"
 brew "bat"
 brew "btop"
@@ -20,6 +21,7 @@ brew "tig"
 brew "tmux"
 brew "tree"
 brew "uv"
+brew "yq"
 brew "zoxide"
 brew "zsh"
 

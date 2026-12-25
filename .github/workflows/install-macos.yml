@@ -48,11 +48,18 @@ jobs:
           persist-credentials: false
 
       # --cloud also covers the optional cloud CLIs; the default path is a subset of it
+      - name: Dry run
+        run: bash install.sh --cloud --dry-run
+
       - name: Install
         run: bash install.sh --cloud
 
+      # Now the dry run has the Python that it asks about the dotfiles
       - name: Re-run with --upgrade
-        run: bash install.sh --upgrade --cloud
+        run: |
+          bash install.sh --upgrade --cloud --dry-run
+          bash install.sh --upgrade --cloud --log "${RUNNER_TEMP}/install.log"
+          grep '^==> Done in' "${RUNNER_TEMP}/install.log"
 
       - name: Upgrade only Go, then only the cloud CLIs
         run: make go_upgrade cloud_upgrade
@@ -62,7 +69,7 @@ jobs:
           source install.sh
           load_brew_env
           [[ "$(login_shell)" == "$(command -v zsh)" ]]
-          zsh -i -c 'for tool in aws az bat delta eza fd fzf gcloud gh go nvim starship terraform uv zoxide; do
+          zsh -i -c 'for tool in actionlint aws az bat delta eza fd fzf gcloud gh go nvim starship terraform uv yq zoxide; do
             command -v "${tool}" > /dev/null || { echo "${tool} not on PATH" >&2; exit 1; }
           done'
           # common.sh must stay silent for scp / ssh host cmd
