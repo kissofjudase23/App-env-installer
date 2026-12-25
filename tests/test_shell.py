@@ -715,7 +715,8 @@ github_release_asset() {{ RELEASE_TAG=v9.9.9; }}
 github_latest_tag() {{ echo v9.9.9; }}
 fzf() {{ echo "${{FZF_VERSION}} (stub)"; }}
 delta() {{ :; }}
-nvim() {{ echo "NVIM v0.12.1"; }}
+# far more than a pipe holds, so a reader that stops after the first line makes this fail
+nvim() {{ printf 'NVIM v0.12.1\\nBuild type: %0300000d\\n' 0; }}
 select_packages "$@"
 install_release_tools_for_ubuntu
 install_neovim_for_ubuntu
@@ -1359,7 +1360,8 @@ curl() {
         shift
     done
     case "${url}" in
-        *VERSION*) printf 'go1.99.1\\ntime 2026-01-01T00:00:00Z\\n' ;;
+        # far more than a pipe holds, so a reader that stops after the first line makes this fail
+        *VERSION*) printf 'go1.99.1\\ntime %0300000d\\n' 0 ;;
         *mode=json) printf '%s' "${dl_json}" ;;
         *) printf '%s' "${payload}" > "${out}" ;;
     esac

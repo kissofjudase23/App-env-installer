@@ -918,7 +918,9 @@ function install_go_for_ubuntu() {
     fi
 
     local arch version tarball sha256 tmp_dir
-    version="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/VERSION?m=text' | head -n1)"
+    # The first line; with pipefail, `| head -n1` can fail when it closes the pipe early
+    version="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/VERSION?m=text')"
+    version="${version%%$'\n'*}"
     # local: the version of this go itself, not of a toolchain it would switch to
     if [[ "$(GOTOOLCHAIN=local go env GOVERSION 2> /dev/null || true)" == "${version}" ]]; then
         echo "${version} is the latest release, skip"
@@ -969,8 +971,7 @@ function install_release_tools_for_ubuntu() {
 function install_neovim_for_ubuntu() {
     # 24.04's apt has 0.9 (26.04: 0.11); the vimrc's native LSP setup needs 0.11
     local current tmp_dir arch
-    current="$(command -v nvim &> /dev/null && nvim --version | head -n1 || echo 0)"
-    current="${current#NVIM v}"
+    current="$(version_of nvim || echo 0)"
     if keep_min_version Neovim "${current}" "${NVIM_MIN_VERSION}" ||
         release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
         return
