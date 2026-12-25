@@ -22,7 +22,7 @@ let s:plug_path = has('nvim')
     \ ? stdpath('data') . '/site/autoload/plug.vim'
     \ : expand('~/.vim/autoload/plug.vim')
 if empty(glob(s:plug_path))
-    let s:curl = ['curl', '-fsSLo', s:plug_path, '--create-dirs',
+    let s:curl = ['curl', '--retry', '3', '-fsSLo', s:plug_path, '--create-dirs',
         \ 'https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim']
     " nvim runs a List without the shell, whose Windows flags Nvim 0.13 sets only after the vimrc
     let s:out = system(has('nvim') ? s:curl : join(map(copy(s:curl), 'shellescape(v:val)')))
