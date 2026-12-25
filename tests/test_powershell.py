@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -305,6 +306,50 @@ def test_install_ps1_invoke_native_fails_on_a_non_zero_exit_code(home, code):
         assert "failed with exit code 3" in result.stderr
 
 
+LOG_SCRIPT = """
+. '{install}' -Log '{log}'
+$say = "import sys; print('to stdout'); print(file=sys.stderr); print('to stderr', file=sys.stderr)"
+Invoke-Logged $Log {{
+    Write-Heading '==> heading'
+    Invoke-Native '{python}' @('-c', $say)
+    $output = Invoke-Native '{python}' @('-c', $say)
+    Write-Host "captured: $output"
+    {end}
+}}
+'after'
+"""
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["ok", "fail"])
+def test_install_ps1_logs_the_output(tmp_path, home, fails):
+    log = tmp_path / "install.log"
+    log.write_text("an earlier run\n")
+    end = f"Invoke-Native '{sys.executable}' @('-c', 'raise SystemExit(3)')" if fails else ""
+    script = LOG_SCRIPT.format(install=INSTALL_PS1, log=log, python=sys.executable, end=end)
+    result = run_pwsh(script, home)
+    text = log.read_text(encoding="utf-8-sig")
+    assert text.startswith("an earlier run\n")
+    logged = [line for line in text.splitlines() if not line.startswith("> ")]
+    start = logged.index("==> heading")
+    said = ["to stdout", "", "to stderr"]
+    # stderr is on the screen and in the log, but never part of the output that a caller reads
+    assert sorted(logged[start + 1 : start + 4]) == sorted(said), result.stderr
+    assert sorted(logged[start + 4 : start + 7]) == ["", "captured: to stdout", "to stderr"]
+    shown = [line for line in result.stdout.splitlines() if not line.startswith("> ")]
+    assert shown[:7] == logged[start : start + 7]
+    if fails:
+        assert result.returncode != 0
+        # besides what PowerShell adds to a transcript: PS>TerminatingError(): ...
+        errors = [line for line in logged if line.startswith("Error: ")]
+        assert len(errors) == 1 and errors[0].endswith("failed with exit code 3")
+        assert "after" not in shown
+    else:
+        assert result.returncode == 0, result.stderr
+        # the transcript has ended
+        assert shown[7:] == ["after"]
+        assert "after" not in logged
+
+
 def test_install_ps1_help_prints_usage_only(home):
     # No PATH: -Help must not reach winget or anything else
     result = run_pwsh(f". '{INSTALL_PS1}'; Main -Help", home, path="")
@@ -482,7 +527,7 @@ def test_install_ps1_menu_switches_groups_and_saves_them(home):
         "    There is no group 99.",
         "    There is no group 999.",
     ]
-    assert "Not in this run: shell fonts\nsteps\n" in rest
+    assert "Not in this run: shell fonts\n    Steps:\n" in rest
     assert (home / CHOICE_FILE).read_text().split() == ["-shell", "-fonts", "+cloud"]
 
 
@@ -614,7 +659,7 @@ $ran = $false
 function Get-InstalledVersion {{
     if ($ran) {{ @{{ 'winget:sharkdp.fd' = '10.5.2' }} }} else {{ @{{ }} }}
 }}
-function Invoke-Step($Steps) {{ Write-Host "steps: $($Steps.Count)"; $script:ran = $true }}
+function Invoke-Step($Steps) {{ Write-Host 'steps ran'; $script:ran = $true }}
 Main {flags} 6>&1
 """
 
@@ -627,10 +672,62 @@ def test_install_ps1_shows_the_packages_before_the_steps(home, flags, mode):
         f"==> App-env-installer: {mode} on Windows",
         "    Packages (+ is not installed yet):",
     ], result.stderr
-    steps = lines.index("steps: 8")
+    steps = lines.index("    Steps:")
     assert lines.index("      Fonts [fonts]") < steps
     assert lines[steps - 1] == "    Not in this run: cloud"
-    assert lines[steps + 1 : steps + 4] == ["", "    Installed (1):", "      fd 10.5.2"]
+    assert lines[steps + 8] == "      8. Wait for the Go tools build"
+    rest = lines[steps + 9 :]
+    assert rest[:4] == ["steps ran", "", "    Installed (1):", "      fd 10.5.2"]
+
+
+DRY_RUN_SCRIPT = (
+    SELECT
+    + """
+function Assert-Windows {{ }}
+function Invoke-Native($Command, $Arguments) {{ Write-Host "$Command $Arguments" }}
+function Invoke-Step {{ Write-Host 'steps ran' }}
+$VenvPython = '{python}'
+Main -DryRun {flags} 6>&1
+"""
+)
+
+
+@pytest.mark.parametrize(
+    ("flags", "actions"),
+    [
+        ("", "-d -g -f -t"),
+        ("-Upgrade", "-d -g -f -t --upgrade"),
+        # install.py warns that --upgrade does nothing for the dotfiles
+        ("-Upgrade -Only shell", "-d -g"),
+        ("-Only cloud", None),
+    ],
+    ids=["install", "upgrade", "only-shell", "nothing"],
+)
+def test_install_ps1_dry_run_shows_the_steps_and_runs_none(home, flags, actions):
+    python = sys.executable
+    script = DRY_RUN_SCRIPT.format(install=INSTALL_PS1, missing="", python=python, flags=flags)
+    result = run_pwsh(script, home)
+    lines = result.stdout.splitlines()
+    assert lines[0].endswith(" on Windows (dry run)"), result.stderr
+    assert lines[lines.index("    Steps:") + 1].startswith("      1. ")
+    preview = [f"{python} {ROOT / 'install.py'} {actions} -y --dry-run"] if actions else []
+    assert [line for line in lines if line.startswith(python)] == preview
+    assert "steps ran" not in lines
+    assert lines[-1] == "==> Dry run: nothing was changed."
+
+
+def test_install_ps1_dry_run_without_python(home):
+    # as on a fresh machine
+    script = DRY_RUN_SCRIPT.format(
+        install=INSTALL_PS1, missing="", python=home / "missing", flags=""
+    )
+    lines = run_pwsh(script, home).stdout.splitlines()
+    assert lines[-4:] == [
+        "",
+        "    Python is not set up yet, so what install.py would do is not shown.",
+        "",
+        "==> Dry run: nothing was changed.",
+    ]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="checks the refusal outside Windows")
@@ -782,6 +879,7 @@ function Invoke-GcloudUpdate {{ Write-Host 'update gcloud' }}
 function Install-GoTool([switch] $Upgrade) {{ Write-Host "build $Upgrade" }}
 function Wait-GoTool {{ Write-Host 'wait' }}
 function Show-Package {{ }}
+function Show-Plan {{ }}
 function Show-Change {{ }}
 function Invoke-Step($Steps) {{
     foreach ($step in $Steps) {{ Write-Host "* $($step.Title)"; & $step.Action $step }}
@@ -1003,11 +1101,12 @@ $steps = @(
     @{{ Title = 'First step'; Action = {{ Write-Host 'first ran' }} }},
     @{{ Title = '{second}'; Action = {{ {action} }} }}
 ){more}
+Show-Plan $steps 6>&1
 Invoke-Step $steps 6>&1
 """
 
 
-def test_install_ps1_invoke_step_prints_plan_then_numbered_steps_then_summary(home):
+def test_install_ps1_steps_are_planned_then_numbered_then_summed_up(home):
     script = STEPS_SCRIPT.format(
         install=INSTALL_PS1, second="Second step", action="Write-Host 'second ran'", more=""
     )

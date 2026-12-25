@@ -455,6 +455,8 @@ select_packages() {
         (["--bogus"], "Unknown argument: --bogus"),
         (["--only"], "--only takes a comma-separated list of groups"),
         (["--skip", "--upgrade"], "--skip takes a comma-separated list of groups"),
+        (["--log"], "--log takes a file"),
+        (["--log", "--upgrade"], "--log takes a file"),
         (["--only", ","], "--only takes a comma-separated list of groups"),
         (["--only", "go", "--cloud"], "--only and --cloud cannot be combined"),
         (["--only", "go", "--skip", "ai"], "--only and --skip cannot be combined"),
@@ -466,6 +468,8 @@ select_packages() {
         "unknown",
         "only-without-groups",
         "skip-without-groups",
+        "log-without-file",
+        "log-before-an-option",
         "only-a-comma",
         "only-and-cloud",
         "only-and-skip",
@@ -1875,11 +1879,12 @@ first() { echo "first ran"; }
 second() { echo "second ran"; }
 broken() { false; }
 trap 'on_error $? ${LINENO}' ERR
+print_plan "$@"
 run_steps "$@"
 """
 
 
-def test_run_steps_prints_plan_then_numbered_steps_then_summary(home):
+def test_steps_are_planned_then_numbered_then_summed_up(home):
     result = run_install_sh(STEPS_SCRIPT, home, "first|First step", "second|Second step")
     # stdout is a pipe here, so the headings carry no color codes
     assert re.sub(r"took 0m\d+s", "took 0m0s", result.stdout).splitlines() == [
@@ -1914,8 +1919,8 @@ def test_run_steps_names_the_failed_step(home):
     assert "Error: step [2/2] Broken step failed" in result.stderr
 
 
-# main itself, with its steps replaced; $2 is what the second one runs
-FAILED_MAIN_SCRIPT = """
+# main itself with the options after $2, its steps replaced; $2 is what the second one runs
+THREE_STEPS_SCRIPT = """
 source "$1"
 second="$2"
 shift 2
@@ -1927,7 +1932,7 @@ plan_steps() { STEPS=("first|First step" "second|Second step" "third|Third step"
 first() { :; }
 second() { eval "${second}"; }
 third() { echo "third ran"; }
-main
+main "$@"
 """
 
 
@@ -1935,7 +1940,7 @@ main
 def test_main_sums_up_the_steps_when_one_fails(tmp_path, home, command, code):
     work = tmp_path / "work"
     work.mkdir()
-    result = run_install_sh(FAILED_MAIN_SCRIPT, home, command, env={"TMPDIR": str(work)})
+    result = run_install_sh(THREE_STEPS_SCRIPT, home, command, env={"TMPDIR": str(work)})
     assert result.returncode == code
     assert "third ran" not in result.stdout
     assert re.sub(r"0m\d+s", "0m0s", result.stderr).splitlines()[-6:] == [
@@ -1948,3 +1953,106 @@ def test_main_sums_up_the_steps_when_one_fails(tmp_path, home, command, code):
     ]
     # on_exit still removes WORK_DIR
     assert not any(work.iterdir())
+
+
+LOG_START = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d install\.sh --log install\.log --only git"
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [("echo output; echo error >&2", 0), ("false", 1), ("exit 3", 3)],
+    ids=["ok", "fail", "exit"],
+)
+def test_main_logs_the_output_and_passes_on_the_exit_code(home, command, code):
+    log = home / "install.log"
+    log.write_text("an earlier run\n")
+    # relative to where install.sh is started, not to the repo that it changes to
+    script = f'cd "${{HOME}}"\n{THREE_STEPS_SCRIPT}\necho "main returned"'
+    result = run_install_sh(script, home, command, "--log", "install.log", "--only", "git")
+    assert result.returncode == code
+    assert result.stderr == ""
+    earlier, start, *logged = log.read_text().splitlines()
+    assert (earlier, logged) == ("an earlier run", result.stdout.splitlines())
+    assert re.fullmatch(LOG_START, start)
+    if code == 0:
+        assert logged[logged.index("==> [2/3] Second step") + 1 :][:2] == ["output", "error"]
+        assert "==> Done in" in result.stdout
+    else:
+        # the error and the summary, which go to stderr
+        assert "Error: step [2/3] Second step failed" in logged or command == "exit 3"
+        assert re.search(r"2\. failed +0m\d+s  Second step", result.stdout)
+        assert "third ran" not in result.stdout
+
+
+def test_main_keeps_colors_out_of_the_log(tmp_path, home):
+    log = tmp_path / "install.log"
+    colored, plain = (
+        run_install_sh_on_a_terminal(THREE_STEPS_SCRIPT, home, ":", *args, keys="")
+        for args in (["-y"], ["--log", str(log)])
+    )
+    assert "\x1b[1;36m==> [1/3] First step" in colored
+    assert "\x1b" not in plain
+    assert log.read_text().split("\n", 1)[1] == plain
+
+
+def test_main_refuses_a_log_it_cannot_write(tmp_path, home):
+    log = tmp_path / "missing" / "install.log"
+    result = run_install_sh(THREE_STEPS_SCRIPT, home, ":", "--log", str(log))
+    assert result.returncode == 2
+    assert f"Error: Cannot write to {log}" in result.stderr
+    # before any step ran
+    assert result.stdout == ""
+
+
+def test_dry_run_prints_the_steps_and_changes_nothing(home):
+    script = f"{SELECT}\ndetect_os() {{ OS_LABEL=macOS; }}\nload_env() {{ :; }}"
+    script = f'source "$1"\nshift\n{script}\nrun_steps() {{ echo "steps ran"; }}\nmain "$@"'
+    before = sorted(home.iterdir())
+    result = run_install_sh(script, home, "--dry-run", "--only", "shell")
+    assert result.returncode == 0, result.stderr
+    first, *lines = result.stdout.splitlines()
+    assert first == "==> App-env-installer: install only shell on macOS (dry run)"
+    steps = lines.index("    Steps:")
+    assert lines[steps + 1 : steps + 5] == [
+        "      1. Install missing zsh (Homebrew)",
+        "      2. Make zsh the default shell",
+        "      3. Set up Python",
+        "      4. Run install.py (dotfiles, git repos)",
+    ]
+    # what install.py says about this home
+    assert f"link {ROOT}/assets/editor/vimrc.vim -> {home}/.vimrc" in lines
+    assert f"skip {home}/.zshrc: already linked" in lines
+    assert "steps ran" not in lines
+    assert lines[-1] == "==> Dry run: nothing was changed."
+    assert sorted(home.iterdir()) == before
+
+
+@pytest.mark.parametrize(
+    ("os_name", "args", "actions"),
+    [
+        ("Darwin", [], "-d -g -t"),
+        ("Linux", [], "-d -g -f -t"),
+        ("Linux", ["--upgrade"], "-d -g -f -t --upgrade"),
+        # install.py warns that --upgrade does nothing for the dotfiles
+        ("Linux", ["--upgrade", "--only", "shell"], "-d -g"),
+        ("Darwin", ["--only", "fonts,git"], None),
+    ],
+    ids=["macos", "ubuntu", "upgrade", "only-shell", "nothing"],
+)
+@pytest.mark.parametrize("ready", [True, False], ids=["venv", "no-venv"])
+def test_dry_run_asks_install_py_about_its_steps(tmp_path, home, os_name, args, actions, ready):
+    if ready:
+        python = tmp_path / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\necho "python $@"\n')
+        python.chmod(0o755)
+    script = f'source "$1"\n{SELECT}\nDETECTED_OS="$2"\nrepo="$3"\nshift 3'
+    script += '\nselect_packages "$@"\ncd "${repo}"\npreview_install_py'
+    result = run_install_sh(script, home, os_name, str(tmp_path), *args)
+    if actions is None:
+        expected = ""
+    elif ready:
+        expected = f"\npython install.py {actions} -y --dry-run\n"
+    else:
+        expected = "\n    Python is not set up yet, so what install.py would do is not shown.\n"
+    assert (result.returncode, result.stdout) == (0, expected), result.stderr

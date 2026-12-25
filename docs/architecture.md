@@ -22,6 +22,10 @@ Both scripts:
 - Print the packages of the run before its steps (`show_packages` / `Show-Package`), or only that with `--list` / `-List`. The catalog is plain text because a fresh machine has no Python yet; an item exists on an OS when one of its sources (`brew:`, `apt:`, `winget:`, `go:`, ...) belongs to it. [tests/test_catalog.py](../tests/test_catalog.py) keeps it in step with the package lists and `config.yaml`.
   - The installed versions come from one lookup per package manager (`installed_sources` / `Get-InstalledVersion`), by an item's first source on this OS. They are only shown, so a lookup that fails marks its items as missing instead of stopping the run.
   - A second lookup after the steps tells what the run installed and upgraded (`print_changes` / `Show-Change`).
+- With `--dry-run` / `-DryRun`, stop after printing the steps and show what `install.py --dry-run` says about its part of them (`preview_install_py` / `Show-InstallPyPlan`). They call the Python in `.venv` directly, and only when it exists, because `uv run` would create it.
+- With `--log` / `-Log`, print without colors and add the output to a file:
+  - `install.sh` runs `run_installer` in a pipeline into `tee` and exits with its exit code.
+  - `install.ps1` runs `Main` in a PowerShell transcript (`Invoke-Logged`). On a console, a transcript copies the output of native commands from the screen and loses what has scrolled off, so `Invoke-Native` then passes it through PowerShell.
 - Run `main` / `Main` only when executed, so tests can `source` / dot-source them.
 
 `install.sh` (bash, `set -Eeuo pipefail`):

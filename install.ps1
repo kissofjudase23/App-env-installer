@@ -1,6 +1,6 @@
 # Bootstrap packages, Python, dotfiles and Go tools on Windows.
 # Runs on Windows PowerShell 5.1 (a fresh machine has no pwsh yet):
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List] [-Yes]
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [options]    (-Help lists them)
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
@@ -18,6 +18,10 @@ param(
     [string[]] $Only,
     # Only show the packages and what each is for
     [switch] $List,
+    # Also show the steps and what install.py would do, but change nothing
+    [switch] $DryRun,
+    # Also add the output to this file
+    [string] $Log,
     # Do not ask which groups to install; nor does any other option
     [switch] $Yes,
     [switch] $Help
@@ -32,6 +36,7 @@ $CatalogFile = Join-Path $PSScriptRoot 'packages\catalog.txt'
 # How the groups differ from the default ones, as chosen in the menu: -ai leaves one out, +cloud adds one.
 # USERPROFILE, like install.py: 5.1's $HOME can be on a network drive
 $ChoiceFile = "$env:USERPROFILE\.config\app-env-installer\groups"
+$VenvPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 # Installed before the other packages, so the Go tools build while those install
 $GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')
 # The background Go tools build (Install-GoTool): its process and log file prefix
@@ -39,7 +44,9 @@ $GoToolBuild = $null
 
 function Show-Usage {
     @'
-Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud] [-Skip groups | -Only groups] [-List] [-Yes]
+Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1
+           [-Upgrade] [-Cloud] [-Skip groups | -Only groups]
+           [-List | -DryRun] [-Log file] [-Yes]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
 Without options, it asks which groups of packages to install and remembers the
@@ -55,6 +62,9 @@ Options:
   -Only groups  Install only these groups, e.g. -Only go or -Only git,search
   -List         Show the packages of each group and what they are for, then
                 exit without installing anything
+  -DryRun       Also show the steps and what they would do to the dotfiles,
+                then exit without changing anything
+  -Log file     Also add the output to this file
   -Yes          Do not ask which groups to install (nor does any other option)
   -Help         Show this help and exit
 
@@ -66,16 +76,44 @@ Options:
 function Invoke-Native {
     param([Parameter(Mandatory)] [string] $Command, [string[]] $Arguments = @())
     Write-Host "> $Command $($Arguments -join ' ')"
-    & $Command @Arguments
+    if ($Log) {
+        # The transcript copies the output from the screen, where long output has scrolled off, unless it
+        # goes through PowerShell. Continue: under Stop, 5.1 turns the first line on stderr into an error
+        $ErrorActionPreference = 'Continue'
+        & $Command @Arguments 2>&1 | ForEach-Object {
+            if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { $_ }
+        }
+    } else {
+        & $Command @Arguments
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "'$Command $($Arguments -join ' ')' failed with exit code $LASTEXITCODE"
     }
 }
 
-# Print a line that starts with $Mark in color; plain text in CI logs and when NO_COLOR is set
+# Run $Action and add its output to the file $Path
+function Invoke-Logged {
+    param([Parameter(Mandatory)] [string] $Path, [Parameter(Mandatory)] [scriptblock] $Action)
+    $encoding = [Console]::OutputEncoding
+    $null = Start-Transcript -Path $Path -Append
+    try {
+        # Invoke-Native reads what the tools print, which is UTF-8
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & $Action
+    } catch {
+        # PowerShell prints the error once the script has ended, too late for the transcript
+        Write-Host "Error: $_"
+        throw
+    } finally {
+        [Console]::OutputEncoding = $encoding
+        $null = Stop-Transcript
+    }
+}
+
+# Print a line that starts with $Mark in color; plain text in logs and when NO_COLOR is set
 function Write-Marked {
     param([Parameter(Mandatory)] [string] $Mark, [Parameter(Mandatory)] [ConsoleColor] $Color, [string] $Text)
-    if ($env:NO_COLOR -or [Console]::IsOutputRedirected) {
+    if ($env:NO_COLOR -or $Log -or [Console]::IsOutputRedirected) {
         Write-Host "$Mark$Text"
     } else {
         Write-Host $Mark -NoNewline -ForegroundColor $Color
@@ -429,14 +467,18 @@ function Show-StepSummary {
     }
 }
 
-# Print the plan, run the Action of each @{ Title; Action } with that step as its argument, under a
-# "==> [i/N] Title" heading, and print how long it took, then the summary
-function Invoke-Step {
+function Show-Plan {
     param([Parameter(Mandatory)] [hashtable[]] $Steps)
     Write-Host '    Steps:'
     for ($i = 0; $i -lt $Steps.Count; $i++) {
         Write-Host "      $($i + 1). $($Steps[$i].Title)"
     }
+}
+
+# Run the Action of each @{ Title; Action } with that step as its argument, under a "==> [i/N] Title"
+# heading, and print how long it took, then the summary
+function Invoke-Step {
+    param([Parameter(Mandatory)] [hashtable[]] $Steps)
     $elapsed = @()
     for ($i = 0; $i -lt $Steps.Count; $i++) {
         $current = "[$($i + 1)/$($Steps.Count)] $($Steps[$i].Title)"
@@ -595,13 +637,13 @@ function Install-GoTool {
     param([switch] $Upgrade)
     $installArgs = @('run', '--locked', '--no-dev', 'install.py', '-t', '-y')
     if ($Upgrade) { $installArgs += '--upgrade' }
-    $log = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-go-tools-$PID"
+    $prefix = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-go-tools-$PID"
     Write-Host "> uv $($installArgs -join ' ') (in the background)"
     $process = Start-Process uv -ArgumentList $installArgs -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru `
-        -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+        -RedirectStandardOutput "$prefix.out" -RedirectStandardError "$prefix.err"
     # Read the handle now: without it, ExitCode stays empty once the process has exited
     $null = $process.Handle
-    $script:GoToolBuild = @{ Process = $process; Log = $log }
+    $script:GoToolBuild = @{ Process = $process; Log = $prefix }
     Write-Host 'Building the Go tools in the background; their output follows once they are done'
 }
 
@@ -610,6 +652,24 @@ function Invoke-InstallPy {
     $installArgs = @('run', '--locked', '--no-dev', 'install.py') + $Actions + '-y'
     if ($Upgrade) { $installArgs += '--upgrade' }
     Invoke-Native uv $installArgs
+}
+
+# Print what the install.py steps of a run with $Groups would do. Not through uv, which would set up .venv
+function Show-InstallPyPlan {
+    param([Parameter(Mandatory)] [string[]] $Groups, [switch] $Upgrade)
+    $actions = @(
+        if ($Groups -contains 'shell') { '-d', '-g' }
+        if ($Groups -contains 'fonts') { '-f' }
+        if ($Groups -contains 'go') { '-t' }
+    )
+    if (-not $actions) { return }
+    Write-Host ''
+    if (-not (Test-Path $VenvPython)) {
+        Write-Host '    Python is not set up yet, so what install.py would do is not shown.'
+        return
+    }
+    if ($Upgrade -and ($actions -contains '-f' -or $actions -contains '-t')) { $actions += '--upgrade' }
+    Invoke-Native $VenvPython (@((Join-Path $PSScriptRoot 'install.py')) + $actions + @('-y', '--dry-run'))
 }
 
 function Wait-GoTool {
@@ -708,7 +768,7 @@ function Get-InstallStep {
 function Main {
     param(
         [switch] $Upgrade, [switch] $Cloud, [string[]] $Skip, [string[]] $Only,
-        [switch] $List, [switch] $Menu, [switch] $Help
+        [switch] $List, [switch] $DryRun, [switch] $Menu, [switch] $Help
     )
     if ($Help) {
         Show-Usage
@@ -725,6 +785,7 @@ function Main {
     if ($Upgrade) { $mode = 'upgrade' }
     if ($Only) { $mode += " only $($run -join ', ')" }
     $title = "$mode on Windows"
+    if ($DryRun) { $title += ' (dry run)' }
     if ($List) { $title = 'what gets installed on Windows' }
     Write-Heading "==> App-env-installer: $title"
 
@@ -746,6 +807,13 @@ function Main {
     if ($List) { return }
 
     $steps = @(Get-InstallStep $run $packages -Upgrade:$Upgrade)
+    Show-Plan $steps
+    if ($DryRun) {
+        Show-InstallPyPlan $run -Upgrade:$Upgrade
+        Write-Host ''
+        Write-Heading '==> Dry run: nothing was changed.'
+        return
+    }
     Push-Location $PSScriptRoot
     try {
         Invoke-Step $steps
@@ -775,5 +843,9 @@ function Main {
 # Dot-sourcing only defines the functions (tests/test_powershell.py)
 if ($MyInvocation.InvocationName -ne '.') {
     $menu = $PSBoundParameters.Count -eq 0 -and -not $Yes -and (Test-Interactive)
-    Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -Menu:$menu -Help:$Help
+    $action = {
+        Main -Upgrade:$Upgrade -Cloud:$Cloud -Skip $Skip -Only $Only -List:$List -DryRun:$DryRun `
+            -Menu:$menu -Help:$Help
+    }
+    if ($Log) { Invoke-Logged $Log -Action $action } else { & $action }
 }

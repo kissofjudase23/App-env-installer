@@ -80,6 +80,24 @@ On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands
 
 The groups and descriptions come from [packages/catalog.txt](../packages/catalog.txt). When you add a package to a package file or `config.yaml`, or remove one, change its line in `catalog.txt` too; a test fails when the two differ.
 
+## Dry run and log
+
+`--dry-run` (`-DryRun`) prints the package list, the steps of the run and what `install.py` would do about the dotfiles, git repos, fonts and Go tools, and changes nothing. Before the first install, the `install.py` part is missing: it needs the Python that the installer sets up.
+
+`--log FILE` (`-Log file`) also adds the output to a file:
+
+```bash
+bash install.sh --upgrade --dry-run
+bash install.sh --upgrade --log ~/install.log
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -DryRun
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Log "$HOME\install.log"
+```
+
+In a run with a log, Homebrew, winget and the other tools do not write to the terminal themselves, so they show no colors and less progress. The log contains paths with your user name, and on Windows also the name of the computer: check it before you share it.
+
 ## Choosing groups
 
 On a terminal, `bash install.sh` (Windows: `install.ps1`) without options first asks which groups of packages to install:

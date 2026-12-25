@@ -94,6 +94,7 @@ Never run `install.sh`, `install.ps1`, `make install`, `make upgrade`, `make go_
 - CI:
   - [ci.yml](.github/workflows/ci.yml) runs ruff, pytest and the dry run on ubuntu + macos + windows; shellcheck, shfmt and actionlint on ubuntu only, PSScriptAnalyzer on windows only.
   - The real installs run only in [install-ubuntu.yml](.github/workflows/install-ubuntu.yml), [install-macos.yml](.github/workflows/install-macos.yml) and [install-windows.yml](.github/workflows/install-windows.yml):
+    - All three start with a dry run and write a log of the upgrade run.
     - install-ubuntu: `install.sh --cloud`, then `--upgrade --cloud`, `make go_upgrade cloud_upgrade` and `make check`, in Ubuntu 24.04 and 26.04 containers on x64 and arm64 runners.
     - install-macos: `install.sh --cloud`, then `--upgrade --cloud` and `make go_upgrade cloud_upgrade`, on a macOS runner.
     - install-windows: `install.ps1 -Cloud`, then `-Upgrade -Cloud`, `make go_upgrade cloud_upgrade` (with an older gcloud put back first, which it must upgrade) and `make check`, on a Windows runner.

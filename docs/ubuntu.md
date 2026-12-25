@@ -16,6 +16,7 @@ git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
 bash install.sh                     # or: make install
 bash install.sh --list              # only show the packages and what each is for
+bash install.sh --dry-run           # also show the steps, but change nothing
 bash install.sh --skip ai,fonts     # leave out groups of packages
 bash install.sh --help
 ```

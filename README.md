@@ -33,7 +33,7 @@ cd App-env-installer
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-It first asks which groups of packages to install; press Enter for the default ones. `--skip ai,fonts` and `--only git,search` choose them on the command line, and `-y` (`-Yes`) skips the question ([details](docs/configuration.md#choosing-groups)). To see every package and what it is for without installing anything, run `bash install.sh --list` (Windows: `install.ps1 -List`).
+It first asks which groups of packages to install; press Enter for the default ones. `--skip ai,fonts` and `--only git,search` choose them on the command line, and `-y` (`-Yes`) skips the question ([details](docs/configuration.md#choosing-groups)). To see every package and what it is for without installing anything, run `bash install.sh --list` (Windows: `install.ps1 -List`); `--dry-run` (`-DryRun`) also shows the steps ([details](docs/configuration.md#dry-run-and-log)).
 
 ## How it works
 

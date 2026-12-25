@@ -16,6 +16,7 @@ cd App-env-installer
 powershell -ExecutionPolicy Bypass -File .\install.ps1                   # first run; later: make install
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade          # also upgrade what is installed (make upgrade)
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -List             # only show the packages and what each is for
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun           # also show the steps, but change nothing
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts    # leave out groups of packages
 ```
 

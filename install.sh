@@ -15,8 +15,11 @@ CLOUD=0
 # Space-separated groups: run only these (--only), or all but these (--skip)
 ONLY=""
 SKIP=""
-# Only show the packages (--list)
+# Only show the packages (--list), or also the steps and what install.py would do (--dry-run)
 LIST=0
+DRY_RUN=0
+# Also write the output to this file (--log)
+LOG_FILE=""
 # How the groups differ from the default ones, e.g. " -ai +cloud": as saved by the menu, and --cloud
 CHOICE=""
 CHOICE_FILE="${HOME}/.config/app-env-installer/groups"
@@ -128,17 +131,19 @@ function print_list() {
     echo "${prefix}${line}"
 }
 
-# Print the plan, run each "function|Title" argument under a "==> [i/N] Title" heading and print
-# how long it took, then the summary (on_exit prints it when a step fails)
-function run_steps() {
-    local step i=0 total=$#
+function print_plan() {
+    local step i=0
     echo "    Steps:"
     for step in "$@"; do
         i=$((i + 1))
         echo "      ${i}. ${step#*|}"
     done
+}
 
-    i=0
+# Run each "function|Title" argument under a "==> [i/N] Title" heading and print how long it took,
+# then the summary (on_exit prints it when a step fails)
+function run_steps() {
+    local step i=0 total=$#
     for step in "$@"; do
         i=$((i + 1))
         CURRENT_STEP="[${i}/${total}] ${step#*|}"
@@ -155,7 +160,8 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS] [--list] [-y]
+Usage: bash install.sh [--upgrade] [--cloud] [--skip GROUPS | --only GROUPS]
+                       [--list | --dry-run] [--log FILE] [-y]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
 On a terminal and without options, it asks which groups of packages to install
@@ -171,6 +177,9 @@ Options:
   --only GROUPS  Install only these groups, e.g. --only go or --only git,search
   --list         Show the packages of each group and what they are for, then
                  exit without installing anything
+  --dry-run      Also show the steps and what they would do to the dotfiles,
+                 then exit without changing anything
+  --log FILE     Also add the output to FILE
   -y, --yes      Do not ask which groups to install (nor does any other option)
   -h, --help     Show this help and exit
 
@@ -191,6 +200,14 @@ function parse_args() {
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
             --list) LIST=1 ;;
+            --dry-run) DRY_RUN=1 ;;
+            --log)
+                if [[ -z "${2:-}" || "$2" == -* ]]; then
+                    usage_error "--log takes a file"
+                fi
+                LOG_FILE="$2"
+                shift
+                ;;
             # menu_wanted wants no arguments at all
             -y | --yes) ;;
             --only | --skip)
@@ -1094,6 +1111,26 @@ function run_go_tools() {
     install_py -t
 }
 
+# Print what the install.py steps of this run would do. Not through uv, which would set up .venv
+function preview_install_py() {
+    local args=()
+    if in_run shell; then args+=(-d -g); fi
+    if in_run fonts && [[ "${DETECTED_OS}" == Linux ]]; then args+=(-f); fi
+    if in_run go; then args+=(-t); fi
+    if ((${#args[@]} == 0)); then
+        return
+    fi
+    echo
+    if [[ ! -x .venv/bin/python ]]; then
+        echo "    Python is not set up yet, so what install.py would do is not shown."
+        return
+    fi
+    if ((UPGRADE == 1)) && [[ "${args[*]}" == *-[ft]* ]]; then
+        args+=(--upgrade)
+    fi
+    .venv/bin/python install.py "${args[@]}" -y --dry-run
+}
+
 function wait_go_tools() {
     local status=0
     wait "${GO_TOOLS_PID}" || status=$?
@@ -1232,6 +1269,27 @@ function on_exit() {
 
 function main() {
     parse_args "$@"
+    if [[ -z "${LOG_FILE}" ]]; then
+        run_installer $#
+        return
+    fi
+
+    if ! echo "$(date '+%Y-%m-%d %H:%M:%S') install.sh $*" >> "${LOG_FILE}"; then
+        usage_error "Cannot write to ${LOG_FILE}"
+    fi
+    COLOR=0
+    # Without set -e, so that a failed run does not end this shell before it passes on the exit code;
+    # tee -i also logs what a run prints when Ctrl-C ends it
+    set +eo pipefail
+    {
+        set -eo pipefail
+        run_installer $#
+    } 2>&1 | tee -ia "${LOG_FILE}"
+    exit "${PIPESTATUS[0]}"
+}
+
+# The whole run, for a command line with $1 arguments
+function run_installer() {
     cd "$(dirname "${BASH_SOURCE[0]}")"
     WORK_DIR="$(mktemp -d)"
     trap on_exit EXIT
@@ -1252,11 +1310,13 @@ function main() {
     fi
     if ((LIST == 1)); then
         heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
+    elif ((DRY_RUN == 1)); then
+        heading "==> App-env-installer: ${mode} on ${OS_LABEL} (dry run)"
     else
         heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
     fi
     read_versions
-    if menu_wanted $#; then
+    if menu_wanted "$1"; then
         choose_groups
     elif [[ -z "${ONLY}" && -f "${CHOICE_FILE}" ]]; then
         echo "    Using the groups saved in ~${CHOICE_FILE#"${HOME}"}."
@@ -1269,6 +1329,14 @@ function main() {
     fi
 
     plan_steps
+    print_plan "${STEPS[@]}"
+    if ((DRY_RUN == 1)); then
+        preview_install_py
+        echo
+        heading "==> Dry run: nothing was changed."
+        return
+    fi
+
     local before=("${ITEM_VERSIONS[@]}")
     if in_run shell; then
         hint=" Open a new terminal to load the shell config."
