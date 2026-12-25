@@ -33,6 +33,8 @@ cd App-env-installer
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
+To see every package and what it is for before installing anything, run `bash install.sh --list` (Windows: `install.ps1 -List`). Installs and upgrades print the same list first.
+
 ## How it works
 
 1. **`install.sh`** (macOS/Ubuntu) or **`install.ps1`** (Windows) installs the OS packages from [packages/](packages), including Go (on Ubuntu, `install.sh` bootstraps Go from [go.dev](https://go.dev/dl/) instead), installs Python (version from [.python-version](.python-version)) and dependencies with [`uv`](https://github.com/astral-sh/uv), then runs `install.py`. Go and uv install first, so `install.py` can build the Go tools in the background while the other packages install. On macOS/Ubuntu it also switches the default shell to `zsh`.

@@ -381,7 +381,7 @@ def test_parse_args_help(home, flag):
     result = run_install_sh('source "$1"; parse_args "$2"', home, flag)
     assert result.returncode == 0
     assert result.stdout.startswith(
-        "Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud]"
+        "Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud] [--list]"
     )
     assert result.stderr == ""
 
@@ -1194,6 +1194,104 @@ def test_plan_steps_adds_cloud_steps_only_with_flag(home, os_name, args, os_step
 def test_plan_steps_only_runs_that_part(home, os_name, only, steps):
     result = run_install_sh(PLAN_STEPS_SCRIPT, home, os_name, "--upgrade", "--only", only)
     assert result.stdout.splitlines() == steps, result.stderr
+
+
+# uname -r reports kernel $3
+SHOW_PACKAGES_SCRIPT = """
+source "$1"
+cd "$(dirname "$1")"
+DETECTED_OS="$2"
+kernel="$3"
+shift 3
+uname() { echo "${kernel}"; }
+parse_args "$@"
+show_packages
+"""
+KERNEL = "6.8.0-31-generic"
+WSL_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
+
+
+@pytest.mark.parametrize(
+    ("os_name", "kernel", "args", "shown", "hidden"),
+    [
+        (
+            "Darwin",
+            "27.3.0",
+            [],
+            ["dotfiles", "oh-my-zsh", "fd", "gopls", "Claude Desktop", "uv", "Meslo"],
+            ["curl", "make", "Windows Terminal", "PSFzf", "aws"],
+        ),
+        ("Darwin", "27.3.0", ["--cloud"], ["fd", "aws", "terraform"], ["curl"]),
+        (
+            "Linux",
+            KERNEL,
+            ["--upgrade"],
+            ["dotfiles", "oh-my-zsh", "fd", "neovim", "gopls", "curl", "uv", "Meslo"],
+            ["Claude Desktop", "Windows Terminal", "PSFzf", "aws"],
+        ),
+        # Windows Terminal renders WSL with the fonts installed on Windows
+        ("Linux", WSL_KERNEL, ["--cloud"], ["fd", "aws"], ["Meslo", "Mononoki"]),
+    ],
+    ids=["darwin", "darwin-cloud", "linux", "wsl-cloud"],
+)
+def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown, hidden):
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, kernel, *args)
+    header, *lines = result.stdout.splitlines()
+    assert header == "    Packages:", result.stderr
+    # items are indented by 8, their groups by 6
+    items = [line[8:].split("  ")[0] for line in lines if line.startswith(" " * 8)]
+    groups = [line.strip() for line in lines if not line.startswith(" " * 8)]
+    assert set(shown) <= set(items)
+    assert not set(hidden) & set(items)
+    assert ("Cloud CLIs" in groups) is ("--cloud" in args)
+    # neither an item nor a group heading comes twice
+    assert len(set(items)) == len(items)
+    assert len(set(groups)) == len(groups)
+
+
+@pytest.mark.parametrize("os_name", ["Darwin", "Linux"])
+@pytest.mark.parametrize(
+    ("only", "items"),
+    [
+        ("go", ["yq", "actionlint", "go", "gopls", "goimports", "dlv"]),
+        ("cloud", ["aws", "az", "gcloud", "terraform"]),
+    ],
+)
+def test_show_packages_only_lists_that_part(home, os_name, only, items):
+    result = run_install_sh(SHOW_PACKAGES_SCRIPT, home, os_name, KERNEL, "--only", only)
+    lines = [line[8:] for line in result.stdout.splitlines() if line.startswith(" " * 8)]
+    assert [line.split("  ")[0] for line in lines] == items, result.stderr
+
+
+# Every step is replaced, and PATH holds only what printing the list needs
+MAIN_SCRIPT = """
+source "$1"
+PATH="$2"
+shift 2
+detect_os() { DETECTED_OS=Darwin OS_LABEL=macOS; }
+run_steps() { echo "steps: $#"; }
+main "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    "args", [["--list"], [], ["--upgrade"]], ids=["list", "install", "upgrade"]
+)
+def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
+    path = tool_path(tmp_path, "dirname", "mktemp", "rm")
+    result = run_install_sh(MAIN_SCRIPT, home, path, *args)
+    assert result.returncode == 0, result.stderr
+    heading, packages, *rest = result.stdout.splitlines()
+    assert packages == "    Packages:"
+    assert "        fd                Find files by name (replaces find)" in rest
+    if args == ["--list"]:
+        assert heading == "==> App-env-installer: what gets installed on macOS"
+        # the list is all there is: no step ran
+        assert all(line.startswith("      ") for line in rest)
+    else:
+        mode = "upgrade" if args else "install"
+        assert heading == f"==> App-env-installer: {mode} on macOS"
+        assert "steps: 6" in rest
 
 
 # Each stub answers only for the expected user, so a wrong lookup prints nothing

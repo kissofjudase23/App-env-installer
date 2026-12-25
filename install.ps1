@@ -1,6 +1,6 @@
 # Bootstrap packages, Python, dotfiles and Go tools on Windows.
 # Runs on Windows PowerShell 5.1 (a fresh machine has no pwsh yet):
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud]
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud] [-List]
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
     # Also upgrade installed packages, Go tools and Nerd Fonts
@@ -12,6 +12,8 @@ param(
     [Parameter(ParameterSetName = 'Only')]
     [ValidateSet('Go', 'Cloud')]
     [string] $Only,
+    # Only show the packages and what each is for
+    [switch] $List,
     [switch] $Help
 )
 
@@ -20,6 +22,7 @@ $ErrorActionPreference = 'Stop'
 
 $PackagesFile = Join-Path $PSScriptRoot 'packages\winget-packages.json'
 $CloudPackagesFile = Join-Path $PSScriptRoot 'packages\winget-cloud-packages.json'
+$CatalogFile = Join-Path $PSScriptRoot 'packages\catalog.txt'
 # Installed before the other packages, so the Go tools build while those install
 $GoToolchainIds = @('GoLang.Go', 'astral-sh.uv')
 # The background Go tools build (Install-GoTool): its process and log file prefix
@@ -27,7 +30,7 @@ $GoToolBuild = $null
 
 function Show-Usage {
     @'
-Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud]
+Usage: powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Upgrade] [-Cloud | -Only Go|Cloud] [-List]
 
 Bootstrap winget packages, Python, dotfiles and Go tools on Windows.
 
@@ -38,6 +41,8 @@ Options:
             (packages\winget-cloud-packages.json); with -Upgrade, upgrade them too
   -Only     Do only this part, on a machine that is already set up:
             Go (Go and the Go tools) or Cloud (the cloud CLIs)
+  -List     Show the packages and what each is for, then exit without
+            installing anything; add -Cloud to include the cloud CLIs
   -Help     Show this help and exit
 '@
 }
@@ -66,6 +71,33 @@ function Write-Heading {
 function Format-Duration {
     param([Parameter(Mandatory)] [TimeSpan] $Elapsed)
     '{0}m{1}s' -f [int][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds
+}
+
+# Print the packages of this run by group, each with what it is for (packages\catalog.txt)
+function Show-Package {
+    param([switch] $Cloud, [string] $Only)
+    Write-Host '    Packages:'
+    $group = ''
+    $shown = ''
+    foreach ($line in Get-Content $CatalogFile) {
+        if ($line -match '^\[(.+)\]$') { $group = $Matches[1] }
+        if ($line -match '^(#|\[|\s*$)') { continue }
+        $name, $description, $sources = $line.Split('|').Trim()
+        # The sources that exist on Windows; the others belong to macOS or Ubuntu
+        if ($sources -notmatch '(^| )(winget|pwsh|go|font|dotfiles):') { continue }
+        $isCloud = $group -eq 'Cloud CLIs'
+        $inRun = switch ($Only) {
+            'Go' { $sources -match '(^| )(go:|winget:GoLang\.Go( |$))' }
+            'Cloud' { $isCloud }
+            default { $Cloud -or -not $isCloud }
+        }
+        if (-not $inRun) { continue }
+        if ($group -ne $shown) {
+            Write-Host "      $group"
+            $shown = $group
+        }
+        Write-Host ('        {0,-16}  {1}' -f $name, $description)
+    }
 }
 
 # Print the plan, then run each @{ Title; Action } under a "==> [i/N] Title" heading and print how
@@ -330,9 +362,14 @@ function Get-InstallStep {
 }
 
 function Main {
-    param([switch] $Upgrade, [switch] $Cloud, [string] $Only, [switch] $Help)
+    param([switch] $Upgrade, [switch] $Cloud, [string] $Only, [switch] $List, [switch] $Help)
     if ($Help) {
         Show-Usage
+        return
+    }
+    if ($List) {
+        Write-Heading '==> App-env-installer: what gets installed on Windows'
+        Show-Package -Cloud:$Cloud -Only $Only
         return
     }
     Assert-Windows
@@ -342,6 +379,7 @@ function Main {
     if ($Only) { $mode += " only $($Only.ToLower())" }
     $steps = Get-InstallStep -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only
     Write-Heading "==> App-env-installer: $mode on Windows"
+    Show-Package -Cloud:$Cloud -Only $Only
     Push-Location $PSScriptRoot
     try {
         Invoke-Step $steps
@@ -369,5 +407,5 @@ function Main {
 
 # Dot-sourcing only defines the functions (tests/test_powershell.py)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only -Help:$Help
+    Main -Upgrade:$Upgrade -Cloud:$Cloud -Only $Only -List:$List -Help:$Help
 }

@@ -14,6 +14,8 @@ UPGRADE=0
 CLOUD=0
 # go or cloud: run only that part (--only)
 ONLY=""
+# Only show the packages (--list)
+LIST=0
 # "function|Title" steps plan_steps picks for main
 STEPS=()
 # "[i/N] Title" of the step run_steps is in, for on_error
@@ -81,7 +83,7 @@ function run_steps() {
 
 function usage() {
     cat << 'USAGE'
-Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud]
+Usage: bash install.sh [--upgrade] [--cloud | --only go|cloud] [--list]
 
 Bootstrap packages, Python, dotfiles and Go tools on macOS or Ubuntu.
 
@@ -93,6 +95,8 @@ Options:
               pass it together with --upgrade to upgrade them too
   --only PART Do only this part, on a machine that is already set up:
               go (Go and the Go tools) or cloud (the cloud CLIs)
+  --list      Show the packages and what each is for, then exit without
+              installing anything; add --cloud to include the cloud CLIs
   -h, --help  Show this help and exit
 USAGE
 }
@@ -109,6 +113,7 @@ function parse_args() {
         case "$1" in
             --upgrade) UPGRADE=1 ;;
             --cloud) CLOUD=1 ;;
+            --list) LIST=1 ;;
             --only)
                 case "${2:-}" in
                     go | cloud) ONLY="$2" ;;
@@ -179,6 +184,52 @@ function detect_os() {
             exit 1
             ;;
     esac
+}
+
+####### Package list #######
+
+# Succeeds when the catalog item of group $1 with sources $2 is part of this run
+function in_this_run() {
+    local id
+    case "${ONLY}" in
+        # $2 has the sources of every OS, so direct:go finds Go itself on macOS too
+        go) [[ " $2 " == *" go:"* || " $2 " == *" direct:go "* ]] || return 1 ;;
+        cloud) [[ "$1" == "Cloud CLIs" ]] || return 1 ;;
+        *) ((CLOUD == 1)) || [[ "$1" != "Cloud CLIs" ]] || return 1 ;;
+    esac
+    for id in $2; do
+        case "${DETECTED_OS}:${id}" in
+            Darwin:brew:* | Darwin:cask:* | Linux:apt:* | Linux:direct:*) return 0 ;;
+            *:go:* | *:repo:* | *:dotfiles:*) return 0 ;;
+            # install.py installs no fonts on WSL, whose terminals use those of Windows
+            Linux:font:*) if ! uname -r | grep -qi microsoft; then return 0; fi ;;
+        esac
+    done
+    return 1
+}
+
+# Print the packages of this run by group, each with what it is for (packages/catalog.txt)
+function show_packages() {
+    local name desc ids group="" shown=""
+    echo "    Packages:"
+    while IFS='|' read -r name desc ids; do
+        # read trims the padding around a column
+        read -r name <<< "${name}"
+        read -r desc <<< "${desc}"
+        case "${name}" in
+            "" | "#"*) continue ;;
+            "["*"]")
+                group="${name:1:${#name}-2}"
+                continue
+                ;;
+        esac
+        in_this_run "${group}" "${ids}" || continue
+        if [[ "${group}" != "${shown}" ]]; then
+            echo "      ${group}"
+            shown="${group}"
+        fi
+        printf '        %-16s  %s\n' "${name}" "${desc}"
+    done < packages/catalog.txt
 }
 
 ####### GitHub releases (Ubuntu) #######
@@ -730,6 +781,11 @@ function main() {
     trap 'stop_go_tools; rm -rf "${WORK_DIR}"' EXIT
 
     detect_os
+    if ((LIST == 1)); then
+        heading "==> App-env-installer: what gets installed on ${OS_LABEL}"
+        show_packages
+        return
+    fi
     plan_steps
 
     local mode="install" hint=" Open a new terminal to load the shell config."
@@ -740,6 +796,7 @@ function main() {
         mode+=" only ${ONLY}" hint=""
     fi
     heading "==> App-env-installer: ${mode} on ${OS_LABEL}"
+    show_packages
     run_steps "${STEPS[@]}"
 
     echo

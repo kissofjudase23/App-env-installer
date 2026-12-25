@@ -10,6 +10,7 @@ on:
     paths: &paths
       - install.sh
       - install.py
+      - packages/catalog.txt
       - packages/Brewfile
       - packages/Brewfile.cloud
       - config.yaml

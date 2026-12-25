@@ -14,6 +14,7 @@ system Python is required.
 git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
 bash install.sh   # or: make install
+bash install.sh --list   # only show the packages and what each is for
 bash install.sh --help
 ```
 
@@ -35,7 +36,7 @@ See [packages/Brewfile](../packages/Brewfile): formulae, `claude` (Claude Deskto
 
 Optional: `bash install.sh --cloud` (or `make install CLOUD=1`) also installs `aws`, `az`, `gcloud` and `terraform` from [packages/Brewfile.cloud](../packages/Brewfile.cloud), in the same `brew bundle` run as the Brewfile ([details](configuration.md#optional-cloud-clis)).
 
-To add a package, edit the Brewfile and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating)).
+To add a package, edit the Brewfile, describe it in [catalog.txt](configuration.md#package-list) and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating)).
 
 ## iTerm2
 

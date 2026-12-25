@@ -10,6 +10,7 @@ on:
     paths: &paths
       - install.sh
       - install.py
+      - packages/catalog.txt
       - packages/apt-packages.txt
       - packages/apt-cloud-packages.txt
       - config.yaml

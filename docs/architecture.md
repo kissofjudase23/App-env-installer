@@ -16,6 +16,7 @@ Both scripts:
   - Near the end they run `uv run --locked --no-dev install.py -d -f -g -y`, then wait for the build, print its output and fail with its exit code. A build that a failed step (or Ctrl-C) left running is killed.
 - Add aws, az, gcloud and terraform only with `--cloud` / `-Cloud`.
 - With `--only go|cloud` / `-Only Go|Cloud`, run only that part, on a machine that is already set up (`make go_upgrade` and `make cloud_upgrade` add the upgrade flag): Go, then `install.py -t` in the foreground; or the cloud CLIs. On Ubuntu this is the only way to upgrade the Go bootstrap.
+- Print the packages of the run before its steps (`show_packages` / `Show-Package`), or only that with `--list` / `-List`. Both read [packages/catalog.txt](../packages/catalog.txt), plain text because a fresh machine has no Python yet, and show an item when one of its sources (`brew:`, `apt:`, `winget:`, `go:`, ...) belongs to the OS. It never decides what gets installed; [tests/test_catalog.py](../tests/test_catalog.py) keeps it in step with the lists that do.
 - Run `main` / `Main` only when executed, so tests can `source` / dot-source them.
 
 `install.sh` (bash, `set -Eeuo pipefail`):

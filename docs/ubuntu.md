@@ -15,6 +15,7 @@ required.
 git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
 bash install.sh   # or: make install
+bash install.sh --list   # only show the packages and what each is for
 bash install.sh --help
 ```
 
@@ -36,7 +37,7 @@ Network tools: `curl`, `openssl`, `nc` (`netcat-openbsd`) and `dig` (`bind9-dnsu
 
 Optional: `bash install.sh --cloud` (or `make install CLOUD=1`) also installs `az`, `gcloud` and `terraform` from the vendors' apt repos and `aws` from AWS's installer ([details](configuration.md#optional-cloud-clis)).
 
-To add a package, edit apt-packages.txt and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating), including when a GitHub-release tool counts as installed).
+To add a package, edit apt-packages.txt, describe it in [catalog.txt](configuration.md#package-list) and re-run `bash install.sh`, which only installs what is missing; `bash install.sh --upgrade` (or `make upgrade`) also upgrades what is already installed ([what each run updates](configuration.md#updating), including when a GitHub-release tool counts as installed).
 
 ## WSL2
 

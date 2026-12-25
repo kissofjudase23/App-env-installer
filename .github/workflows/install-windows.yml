@@ -10,6 +10,7 @@ on:
     paths: &paths
       - install.ps1
       - install.py
+      - packages/catalog.txt
       - packages/winget-packages.json
       - packages/winget-cloud-packages.json
       - config.yaml
