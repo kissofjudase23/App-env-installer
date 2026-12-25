@@ -76,7 +76,7 @@ bash install.sh --list --cloud      # with the cloud CLIs; or: make list CLOUD=1
 
 On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. After the steps, a run also lists what it installed and which versions it upgraded.
 
-"Installed" means by the package manager of that OS (`brew`, `apt`, `winget`), `go install`, or the installers themselves: on macOS, an app you put into `/Applications` by hand has a `+` too.
+"Installed" means by the package manager of that OS (`brew`, `apt`, `winget`), `go install`, or the installers themselves. On macOS, Claude Desktop, iTerm2 and Docker Desktop also count when you installed them by hand; `install.sh` then [skips them](macos.md#apps-you-installed-by-hand).
 
 The groups and descriptions come from [packages/catalog.txt](../packages/catalog.txt). When you add a package to a package file or `config.yaml`, or remove one, change its line in `catalog.txt` too; a test fails when the two differ.
 
@@ -172,7 +172,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 
 | Component | Plain re-run | With `--upgrade` |
 | --- | --- | --- |
-| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones, except Copilot CLI, which updates itself |
+| Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones, except Copilot CLI, which updates itself, and [apps you installed by hand](macos.md#apps-you-installed-by-hand) |
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |

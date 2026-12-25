@@ -121,6 +121,12 @@ def test_catalog_core_group_has_what_the_installers_need(source):
     }
 
 
+def test_install_sh_knows_the_casks_whose_apps_it_leaves_alone():
+    casks = set(re.findall(r"^ +(cask:\S+)\) app=", read("install.sh"), re.M))
+    assert casks == {"cask:claude", "cask:docker-desktop", "cask:iterm2"}
+    assert casks <= {source for *_, sources in catalog() for source in sources}
+
+
 def test_catalog_fits_an_80_column_terminal():
     for _, name, description, _ in catalog():
         assert name and description, name

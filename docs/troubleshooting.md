@@ -44,6 +44,12 @@ The first launch downloads vim-plug from GitHub with `curl` and then runs `:Plug
 
 An apt repo that `install.sh --cloud` adds was set up by hand before, with another keyring: typically `/etc/apt/sources.list.d/azure-cli.sources` from Microsoft's instructions. Remove that file, keep the `.list` file `install.sh` wrote, and re-run. (`google-cloud-sdk.list` and `hashicorp.list` are overwritten, since `install.sh` uses the same names as the vendors' instructions.)
 
+## macOS: `Operation not permitted` while brew changes an app
+
+macOS lets a terminal change apps that are already installed only with the App Management permission; `sudo` does not help. A first install does not need it, but upgrading an app that came from brew may. Turn it on for your terminal in System Settings → Privacy & Security → App Management, and run the same command again. Every program you run in that terminal can then change other apps, so you may want to turn it off afterwards.
+
+`install.sh` leaves [apps you installed by hand](macos.md#apps-you-installed-by-hand) alone, so they do not run into this.
+
 ## Windows: winget waits a minute before a download starts
 
 winget downloads through Windows' Delivery Optimization service. For some hosts, such as those of the Go and Google Cloud CLI installers, that service makes no progress; after 60 seconds winget gives up on it and downloads the file directly. The install then goes on by itself.
