@@ -711,6 +711,7 @@ VERSION_OUTPUT = {
     "yq": "yq (https://github.com/mikefarah/yq/) version v9.9.9",
     "lazygit": "commit=1a2b3c4, build date=2026-11-01T10:00:00Z, version=9.9.9, git version=2.43.0",
     "actionlint": "9.9.9\ninstalled by downloading from release page",
+    "copilot": "GitHub Copilot CLI 9.9.9.\nRun copilot update to check for updates.",
     "nvim": "NVIM v9.9.9\nBuild type: Release",
 }
 
@@ -746,6 +747,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install yq",
                 "install lazygit",
                 "install actionlint",
+                "install copilot",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -761,6 +763,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install yq",
                 "install lazygit",
                 "install actionlint",
+                "install copilot",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -776,6 +779,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install yq",
                 "install lazygit",
                 "install actionlint",
+                "install copilot",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -791,12 +795,13 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install yq",
                 "install lazygit",
                 "install actionlint",
+                "install copilot",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
         (
             "9.9.9",
-            ["fzf", "eza", "delta", "starship", "yq", "lazygit", "actionlint", "nvim"],
+            ["fzf", "eza", "delta", "starship", "yq", "lazygit", "actionlint", "copilot", "nvim"],
             ["--upgrade"],
             [
                 f"fzf 9.9.9 {LATEST}",
@@ -806,6 +811,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 f"yq 9.9.9 {LATEST}",
                 f"lazygit 9.9.9 {LATEST}",
                 f"actionlint 9.9.9 {LATEST}",
+                f"copilot 9.9.9 {LATEST}",
                 f"nvim 9.9.9 {LATEST}",
             ],
         ),
@@ -821,6 +827,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install yq",
                 "install lazygit",
                 "install actionlint",
+                "install copilot",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
@@ -854,7 +861,7 @@ def test_release_tools_upgrade(tmp_path, home, coreutils_path, fzf_version, ours
 
 def test_release_tools_leaves_out_skipped_groups(tmp_path, home, coreutils_path):
     script = RELEASE_TOOLS_SCRIPT.replace("install_neovim_for_ubuntu\n", "")
-    args = [coreutils_path, "0", str(tmp_path), str(tmp_path), "--skip", "shell,git,editor"]
+    args = [coreutils_path, "0", str(tmp_path), str(tmp_path), "--skip", "shell,git,editor,ai"]
     result = run_install_sh(script, home, *args)
     assert result.stdout.splitlines() == ["install fzf", "install eza", "install yq"], result.stderr
 
@@ -1088,6 +1095,7 @@ DETECTED_OS=Linux
 step="$2"
 shift 2
 add_gh_apt_repo() {{ echo "gh apt repo"; }}
+add_claude_apt_repo() {{ echo "claude apt repo"; }}
 add_cloud_apt_repos() {{ echo "cloud apt repos"; }}
 sudo() {{ echo "sudo $*"; }}
 load_env
@@ -1141,12 +1149,13 @@ def test_install_pkgs_for_ubuntu_takes_only_the_groups_of_the_run(home):
 @pytest.mark.parametrize(
     ("args", "repos"),
     [
-        ([], ["gh apt repo"]),
-        (["--cloud"], ["gh apt repo", "cloud apt repos"]),
-        (["--skip", "git"], []),
+        ([], ["gh apt repo", "claude apt repo"]),
+        (["--cloud"], ["gh apt repo", "claude apt repo", "cloud apt repos"]),
+        (["--skip", "git"], ["claude apt repo"]),
+        (["--skip", "git,ai"], []),
         (["--only", "cloud"], ["cloud apt repos"]),
     ],
-    ids=["default", "cloud", "skip-git", "only-cloud"],
+    ids=["default", "cloud", "skip-git", "skip-both", "only-cloud"],
 )
 def test_refresh_apt_updates_once_for_all_repos(home, args, repos):
     result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "refresh_apt", *args)
@@ -1593,7 +1602,17 @@ def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
             "Linux",
             KERNEL,
             ["--upgrade"],
-            ["dotfiles", "oh-my-zsh", "fd", "neovim", "gopls", "curl", "uv", "Meslo"],
+            [
+                "dotfiles",
+                "oh-my-zsh",
+                "fd",
+                "neovim",
+                "gopls",
+                "curl",
+                "uv",
+                "Copilot CLI",
+                "Meslo",
+            ],
             ["Claude Desktop", "Windows Terminal", "PSFzf", "aws"],
         ),
         # Windows Terminal renders WSL with the fonts installed on Windows
@@ -1606,9 +1625,7 @@ def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown
     groups, items, left_out = read_list(result.stdout)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
-    # Ubuntu gets no AI assistants
-    expected = [id for id in DEFAULT_GROUPS.split() if os_name == "Darwin" or id != "ai"]
-    assert groups == expected + ["cloud"] * ("--cloud" in args)
+    assert groups == DEFAULT_GROUPS.split() + ["cloud"] * ("--cloud" in args)
     assert left_out == ("" if "--cloud" in args else "cloud")
     assert not any(items.values())
 

@@ -733,11 +733,13 @@ function install_release_tool() {
 
 ####### Ubuntu #######
 
-# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64)
+# $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64),
+# node (x64)
 function ubuntu_arch() {
     case "$1:$(uname -m)" in
         go:x86_64) echo "amd64" ;;
-        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64) echo "arm64" ;;
+        node:x86_64) echo "x64" ;;
+        go:aarch64 | go:arm64 | nvim:aarch64 | nvim:arm64 | node:aarch64 | node:arm64) echo "arm64" ;;
         rust:x86_64 | nvim:x86_64) echo "x86_64" ;;
         rust:aarch64 | rust:arm64) echo "aarch64" ;;
         *)
@@ -767,6 +769,12 @@ function add_gh_apt_repo() {
     add_apt_repo github-cli githubcli-archive-keyring.gpg \
         https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         "https://cli.github.com/packages stable main"
+}
+
+function add_claude_apt_repo() {
+    # The latest channel, like the claude-code@latest cask on macOS
+    add_apt_repo claude-code claude-code.asc https://downloads.claude.ai/keys/claude-code.asc \
+        "https://downloads.claude.ai/claude-code/apt/latest latest main"
 }
 
 # Suite to use from the apt repo at URL $1: this Ubuntu's codename, or APT_SUITE_FALLBACK while
@@ -807,6 +815,9 @@ function apt_install() {
 function refresh_apt() {
     if wanted apt:gh; then
         add_gh_apt_repo
+    fi
+    if wanted apt:claude-code; then
+        add_claude_apt_repo
     fi
     if in_run cloud; then
         add_cloud_apt_repos
@@ -920,6 +931,7 @@ function install_release_tools_for_ubuntu() {
     install_release_tool yq mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" "yq_linux_${arch}"
     install_release_tool lazygit jesseduffield/lazygit "^lazygit_.*_linux_$(ubuntu_arch nvim)\\.tar\\.gz$"
     install_release_tool actionlint rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$"
+    install_release_tool copilot github/copilot-cli "^copilot-linux-$(ubuntu_arch node)\\.tar\\.gz$"
 }
 
 function install_neovim_for_ubuntu() {
@@ -1224,7 +1236,7 @@ function plan_steps() {
             STEPS+=("install_pkgs_for_darwin|${missing} Homebrew packages")
         fi
     else
-        names="$(wanted_names direct fzf eza delta starship yq lazygit actionlint)"
+        names="$(wanted_names direct fzf eza delta starship yq lazygit actionlint copilot)"
         if [[ -n "${names}" ]]; then
             STEPS+=("install_release_tools_for_ubuntu|${latest} ${names} (GitHub releases)")
         fi

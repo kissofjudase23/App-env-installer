@@ -68,8 +68,8 @@ dlv              | Go debugger                                          | go:git
 
 [ai] AI assistants
 Claude Desktop   | Claude desktop app                                   | cask:claude
-Claude Code      | Claude coding agent in the terminal                  | cask:claude-code@latest winget:Anthropic.ClaudeCode
-Copilot CLI      | GitHub Copilot in the terminal                       | cask:copilot-cli winget:GitHub.Copilot
+Claude Code      | Claude coding agent in the terminal                  | cask:claude-code@latest apt:claude-code winget:Anthropic.ClaudeCode
+Copilot CLI      | GitHub Copilot in the terminal                       | cask:copilot-cli direct:copilot winget:GitHub.Copilot
 
 [system] System and network
 btop             | Watch CPU, memory and processes (replaces top)       | brew:btop apt:btop

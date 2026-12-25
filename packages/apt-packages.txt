@@ -1,11 +1,13 @@
-# Installed by install.sh on Ubuntu 24.04 and 26.04. gh comes from the official cli.github.com repo.
+# Installed by install.sh on Ubuntu 24.04 and 26.04. gh and claude-code come from their vendors' repos.
 # From GitHub releases instead of apt (too old on 24.04): fzf, neovim, eza, delta, starship; also
-# lazygit (not on 24.04) and actionlint, which apt lacks, and yq, whose apt package is a different tool.
+# lazygit (not on 24.04), actionlint and copilot, which apt lacks, and yq, whose apt package is a
+# different tool.
 # fd-find and bat install as fdfind/batcat; install.sh links them as fd/bat.
 bat
 bash-completion
 bind9-dnsutils
 btop
+claude-code
 curl
 direnv
 fd-find
