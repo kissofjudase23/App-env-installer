@@ -32,7 +32,7 @@ Both scripts:
   - Installs the apt packages (`DEBIAN_FRONTEND=noninteractive` through `sudo env`) and uv. The uv installer runs with `UV_NO_MODIFY_PATH=1`, so it never edits rc files; `--upgrade` runs `uv self update`.
   - Links `fdfind`/`batcat` as `fd`/`bat`.
   - Bootstraps Go when it is missing or older than 1.21 (the go.dev tarball, sha256-checked, into `/usr/local/go`), then starts the Go tools build.
-  - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta and starship when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
+  - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta, starship, yq and actionlint when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
   - `--upgrade` reinstalls each of those unless `release_is_latest` finds that its `--version` already reports the latest release tag.
   - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`; HTTPS only, AWS publishes no checksum).
 - The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`on_exit`, which calls `stop_go_tools`) kills a leftover build.
@@ -86,6 +86,7 @@ Both scripts:
 - A new GitHub-hosted binary on Ubuntu reuses `github_release_asset` / `install_github_binary` in `install.sh`, which verify the sha256 digest from the GitHub API:
   - Call them directly, not inside `$(...)`.
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.
+  - When the archive names it differently, pass that name too (`yq_linux_amd64`).
   - Guard them with `keep_release` (`keep_installed`, or with `--upgrade` `release_is_latest`), so `--upgrade` works and skips a copy that is already the latest.
 - curl calls take `"${CURL_RETRY[@]}"`, except `curl | sh`, where a retry could append to what the shell already read.
 - GitHub API calls go through `github_api` (shell) / `fetch` (Python), which add `GITHUB_TOKEN`/`GH_TOKEN` for `api.github.com` only (`uv self update` gets it as `UV_GITHUB_TOKEN`). Never print or log the token.

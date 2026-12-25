@@ -36,7 +36,7 @@ tree             | Show a directory as a tree                           | brew:t
 [Text and data]
 jq               | Query and edit JSON                                  | brew:jq apt:jq winget:jqlang.jq
 gron             | Turn JSON into lines that grep can search            | brew:gron apt:gron
-yq               | Query and edit YAML                                  | go:github.com/mikefarah/yq/v4
+yq               | Query and edit YAML                                  | brew:yq direct:yq winget:MikeFarah.yq
 
 [Git]
 git              | Version control                                      | brew:git apt:git winget:Git.Git
@@ -48,7 +48,7 @@ tig              | Browse git history in the terminal                   | brew:t
 neovim           | Text editor (replaces vim)                           | brew:neovim direct:nvim winget:Neovim.Neovim
 shellcheck       | Find bugs in shell scripts                           | brew:shellcheck apt:shellcheck winget:koalaman.shellcheck
 shfmt            | Format shell scripts                                 | brew:shfmt apt:shfmt winget:mvdan.shfmt
-actionlint       | Check GitHub Actions workflows                       | go:github.com/rhysd/actionlint/cmd/actionlint
+actionlint       | Check GitHub Actions workflows                       | brew:actionlint direct:actionlint winget:rhysd.actionlint
 PSScriptAnalyzer | Find problems in PowerShell scripts                  | pwsh:PSScriptAnalyzer
 
 [Go]

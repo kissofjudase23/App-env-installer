@@ -40,7 +40,7 @@ Dotfiles are stub files pointing at absolute paths in this repo, so moving the r
 
 ## What Gets Installed
 
-[packages/winget-packages.json](../packages/winget-packages.json): Git, PowerShell 7, Windows Terminal (preinstalled on Windows 11; Windows 10 gets it here), GNU make, uv, Go, Neovim, starship, fzf, fd, bat, delta, eza, zoxide, ripgrep, gh, jq, OpenSSL, shfmt, shellcheck, Claude Code (`claude`), GitHub Copilot CLI (`copilot`). Vim is not installed or configured on Windows.
+[packages/winget-packages.json](../packages/winget-packages.json): Git, PowerShell 7, Windows Terminal (preinstalled on Windows 11; Windows 10 gets it here), GNU make, uv, Go, Neovim, starship, fzf, fd, bat, delta, eza, zoxide, ripgrep, gh, jq, yq, OpenSSL, shfmt, shellcheck, actionlint, Claude Code (`claude`), GitHub Copilot CLI (`copilot`). Vim is not installed or configured on Windows.
 
 Neovim reads the shared [vimrc.vim](../assets/editor/vimrc.vim) through `%LOCALAPPDATA%\nvim\init.vim`. The first launch installs vim-plug and the plugins, as on the other systems ([details](shell.md)). `t<Enter>` opens a `pwsh` terminal, and `:!` runs in `cmd.exe`, Neovim's default on Windows.
 

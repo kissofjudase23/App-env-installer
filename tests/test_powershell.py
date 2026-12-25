@@ -336,7 +336,7 @@ def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hi
 @pytest.mark.parametrize(
     ("only", "items"),
     [
-        ("Go", ["yq", "actionlint", "go", "gopls", "goimports", "dlv"]),
+        ("Go", ["go", "gopls", "goimports", "dlv"]),
         ("Cloud", ["aws", "az", "gcloud", "terraform"]),
     ],
 )

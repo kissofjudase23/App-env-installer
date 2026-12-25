@@ -471,6 +471,8 @@ VERSION_OUTPUT = {
     "eza": "eza - A modern, maintained replacement for ls\nv9.9.9 [+git]",
     "delta": "delta 9.9.9",
     "starship": "starship 9.9.9\ntag:v9.9.9\nrust_version:rustc 1.90.0",
+    "yq": "yq (https://github.com/mikefarah/yq/) version v9.9.9",
+    "actionlint": "9.9.9\ninstalled by downloading from release page",
     "nvim": "NVIM v9.9.9\nBuild type: Release",
 }
 
@@ -503,6 +505,8 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install eza",
                 f"delta {KEEP}",
                 "install starship",
+                "install yq",
+                "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -515,6 +519,8 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install eza",
                 "install delta",
                 "install starship",
+                "install yq",
+                "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -527,6 +533,8 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install eza",
                 f"delta {KEEP}",
                 "install starship",
+                "install yq",
+                "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
         ),
@@ -539,18 +547,22 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install eza",
                 "install delta",
                 "install starship",
+                "install yq",
+                "install actionlint",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
         (
             "9.9.9",
-            ["fzf", "eza", "delta", "starship", "nvim"],
+            ["fzf", "eza", "delta", "starship", "yq", "actionlint", "nvim"],
             ["--upgrade"],
             [
                 f"fzf 9.9.9 {LATEST}",
                 f"eza 9.9.9 {LATEST}",
                 f"delta 9.9.9 {LATEST}",
                 f"starship 9.9.9 {LATEST}",
+                f"yq 9.9.9 {LATEST}",
+                f"actionlint 9.9.9 {LATEST}",
                 f"nvim 9.9.9 {LATEST}",
             ],
         ),
@@ -563,6 +575,8 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install eza",
                 f"delta 9.9.9 {LATEST}",
                 f"starship 9.9.9 {LATEST}",
+                "install yq",
+                "install actionlint",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
@@ -1088,22 +1102,28 @@ tarball="$2"
 WORK_DIR="$(mktemp -d)"
 github_release_asset() { cp "${tarball}" "$3"; RELEASE_TAG=v1.0.0; }
 sudo() { echo "sudo $*"; }
-install_github_binary o/tool '^tool-.*\\.tar\\.gz$' tool
+shift 2
+install_github_binary o/tool '^tool-.*\\.tar\\.gz$' "$@"
 """
 
 
-def test_install_github_binary_installs_the_file_named_after_the_tool(tmp_path, home):
+@pytest.mark.parametrize(
+    ("args", "source"),
+    [(["tool"], "tool"), (["tool", "tool_linux"], "tool_linux")],
+    ids=["same-name", "other-name"],
+)
+def test_install_github_binary_picks_the_binary_by_name(tmp_path, home, args, source):
     # Like many release archives, the top directory has the tool's name too; find lists it first
     tarball = tmp_path / "tool.tar.gz"
     with tarfile.open(tarball, "w:gz") as tar:
-        for name, data in {"tool/doc/tool.1": b"", "tool/tool": b"x"}.items():
+        for name, data in {"tool/doc/tool.1": b"", f"tool/{source}": b"x"}.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
-    result = run_install_sh(INSTALL_BINARY_SCRIPT, home, str(tarball))
+    result = run_install_sh(INSTALL_BINARY_SCRIPT, home, str(tarball), *args)
     lines = result.stdout.splitlines()
     assert lines[0] == "Installing tool v1.0.0 to /usr/local/bin...", result.stderr
-    assert re.fullmatch(r"sudo install -m 0755 /\S+/tool/tool /usr/local/bin/tool", lines[1])
+    assert re.fullmatch(rf"sudo install -m 0755 /\S+/tool/{source} /usr/local/bin/tool", lines[1])
     assert len(lines) == 2
 
 
@@ -1277,7 +1297,7 @@ def test_show_packages_lists_those_of_this_os(home, os_name, kernel, args, shown
 @pytest.mark.parametrize(
     ("only", "items"),
     [
-        ("go", ["yq", "actionlint", "go", "gopls", "goimports", "dlv"]),
+        ("go", ["go", "gopls", "goimports", "dlv"]),
         ("cloud", ["aws", "az", "gcloud", "terraform"]),
     ],
 )

@@ -62,7 +62,7 @@ jobs:
           source install.sh
           load_brew_env
           [[ "$(login_shell)" == "$(command -v zsh)" ]]
-          zsh -i -c 'for tool in aws az bat delta eza fd fzf gcloud gh go nvim starship terraform uv zoxide; do
+          zsh -i -c 'for tool in actionlint aws az bat delta eza fd fzf gcloud gh go nvim starship terraform uv yq zoxide; do
             command -v "${tool}" > /dev/null || { echo "${tool} not on PATH" >&2; exit 1; }
           done'
           # common.sh must stay silent for scp / ssh host cmd

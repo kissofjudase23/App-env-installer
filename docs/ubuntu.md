@@ -24,13 +24,13 @@ Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api
 `install.sh` will:
 1. Add the gh apt repo, install [apt-packages.txt](../packages/apt-packages.txt) and `uv` into `~/.local/bin` (without letting its installer edit your shell rc files), add `zsh` to `/etc/shells` if needed and switch your login shell to it (`sudo chsh`), link `fdfind`/`batcat` as `fd`/`bat`, and install the latest stable Go from [go.dev](https://go.dev/dl/) into `/usr/local/go` if `go` is missing or older than 1.21.
 2. Run `uv python install --default` (version read from [.python-version](../.python-version); new shells get `python3` from uv through `~/.local/bin`) and start building the Go tools in the background (`uv run --locked --no-dev install.py -t -y`; only the runtime dependencies, the dev tools follow with the first `make` target that needs them).
-3. Meanwhile, run `install.py -d -g -y` ([what it does](../README.md#how-it-works)), install the GitHub-release tools (fzf, eza, delta, starship, neovim) and the fonts (`install.py -f -y`, into `~/.local/share/fonts/NerdFonts/`), and wait for the Go tools.
+3. Meanwhile, run `install.py -d -g -y` ([what it does](../README.md#how-it-works)), install the GitHub-release tools (fzf, eza, delta, starship, yq, actionlint, neovim) and the fonts (`install.py -f -y`, into `~/.local/share/fonts/NerdFonts/`), and wait for the Go tools.
 
 Both stages are idempotent and can be re-run safely. See [configuration.md](configuration.md) for what gets linked and how to run `install.py` by hand.
 
 ## What Gets Installed
 
-See [packages/apt-packages.txt](../packages/apt-packages.txt), which includes `make` for the [make targets](development.md). `gh` comes from the official cli.github.com apt repo and `uv` from its install script. `fzf`, `neovim` (≥ 0.11, in `/opt/nvim`), `eza`, `delta` and `starship` come from their GitHub releases, verified by sha256, because apt lacks them or ships versions that are too old. `fdfind`/`batcat` are linked as `fd`/`bat`.
+See [packages/apt-packages.txt](../packages/apt-packages.txt), which includes `make` for the [make targets](development.md). `gh` comes from the official cli.github.com apt repo and `uv` from its install script. `fzf`, `neovim` (≥ 0.11, in `/opt/nvim`), `eza`, `delta`, `starship`, `yq` and `actionlint` come from their GitHub releases, verified by sha256, because apt lacks them or ships versions that are too old (its `yq` is a different tool). `fdfind`/`batcat` are linked as `fd`/`bat`.
 
 Network tools: `curl`, `openssl`, `nc` (`netcat-openbsd`) and `dig` (`bind9-dnsutils`); usage in [cli-tools.md](cli-tools.md#network-tools).
 

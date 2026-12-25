@@ -326,14 +326,15 @@ function keep_release() {
     [[ -x "$2" ]] && { keep_installed "${2##*/}" || release_is_latest "$1" "$2"; }
 }
 
-# Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2
+# Install executable $3 from the tar.gz release asset of GitHub repo $1 matching regex $2; $4 is its
+# name in the archive when that differs
 function install_github_binary() {
-    local repo="$1" pattern="$2" binary="$3" tmp_dir
+    local repo="$1" pattern="$2" binary="$3" file="${4:-$3}" tmp_dir
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
     github_release_asset "${repo}" "${pattern}" "${tmp_dir}/asset.tar.gz"
     echo "Installing ${binary} ${RELEASE_TAG} to ${RELEASE_BIN_DIR}..."
     tar -C "${tmp_dir}" -xzf "${tmp_dir}/asset.tar.gz"
-    sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${binary}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
+    sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${file}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
 }
 
 ####### Ubuntu #######
@@ -511,6 +512,15 @@ function install_release_tools_for_ubuntu() {
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
     if ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
         install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
+    fi
+
+    # apt's yq is a different tool, and apt has no actionlint
+    if ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
+        install_github_binary mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" yq "yq_linux_${arch}"
+    fi
+
+    if ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
+        install_github_binary rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$" actionlint
     fi
 }
 
@@ -800,7 +810,7 @@ function plan_steps() {
                 "install_go_for_ubuntu|Bootstrap Go"
                 "start_go_tools|${go_tools}"
                 "${dotfiles}"
-                "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship (GitHub releases)"
+                "install_release_tools_for_ubuntu|${latest} fzf, eza, delta, starship, yq, actionlint (GitHub releases)"
                 "install_neovim_for_ubuntu|${latest} Neovim (GitHub release)"
             )
             if ((CLOUD == 1)); then

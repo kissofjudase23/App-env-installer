@@ -79,8 +79,9 @@ jobs:
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
             [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:Path"
-          foreach ($tool in 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go', 'jq',
-              'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'zoxide') {
+          foreach ($tool in 'actionlint', 'aws', 'az', 'bat', 'delta', 'eza', 'fd', 'fzf', 'gcloud', 'gh', 'go', 'jq',
+              'make', 'nvim', 'rg', 'shellcheck', 'shfmt', 'starship', 'terraform', 'uv', 'yq',
+              'zoxide') {
             if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool not on PATH" }
           }
           # An MSIX app, so not on PATH like the tools above

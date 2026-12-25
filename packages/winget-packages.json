@@ -26,9 +26,11 @@
         { "PackageIdentifier": "BurntSushi.ripgrep.MSVC" },
         { "PackageIdentifier": "GitHub.cli" },
         { "PackageIdentifier": "jqlang.jq" },
+        { "PackageIdentifier": "MikeFarah.yq" },
         { "PackageIdentifier": "ShiningLight.OpenSSL.Light" },
         { "PackageIdentifier": "mvdan.shfmt" },
         { "PackageIdentifier": "koalaman.shellcheck" },
+        { "PackageIdentifier": "rhysd.actionlint" },
         { "PackageIdentifier": "Anthropic.ClaudeCode" },
         { "PackageIdentifier": "GitHub.Copilot" }
       ]
