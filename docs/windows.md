@@ -15,6 +15,7 @@ git clone https://github.com/kissofjudase23/App-env-installer.git
 cd App-env-installer
 powershell -ExecutionPolicy Bypass -File .\install.ps1            # first run; later: make install
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade   # also upgrade what is installed (make upgrade)
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -List      # only show the packages and what each is for
 ```
 
 `-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions:
@@ -54,7 +55,7 @@ Resolve-DnsName example.com -Type MX -Server 1.1.1.1
 
 Optional: `install.ps1 -Cloud` (or `make install CLOUD=1`) also installs `aws`, `az`, `gcloud` and `terraform` from [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) ([details](configuration.md#optional-cloud-clis)). `profile.ps1` sets up Tab completion for `aws`, `az` and `terraform`.
 
-To add a package, add its ID (check with `winget show --id <id> --exact`) to winget-packages.json and re-run `install.ps1`.
+To add a package, add its ID (check with `winget show --id <id> --exact`) to winget-packages.json, describe it in [catalog.txt](configuration.md#package-list) and re-run `install.ps1`.
 
 ## Shell
 

@@ -310,6 +310,60 @@ def test_install_ps1_help_prints_usage_only(home):
     assert "==>" not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("flags", "shown", "hidden"),
+    [
+        ("", ["dotfiles", "Windows Terminal", "fd", "gopls", "PSFzf", "Meslo"], ["zsh", "aws"]),
+        ("-Cloud", ["fd", "aws", "terraform"], ["oh-my-zsh", "tmux", "Claude Desktop"]),
+    ],
+    ids=["default", "cloud"],
+)
+def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hidden):
+    # No PATH: -List must not reach winget or anything else
+    result = run_pwsh(f". '{INSTALL_PS1}'; Main -List {flags} 6>&1", home, path="")
+    heading, packages, *lines = result.stdout.splitlines()
+    assert heading == "==> App-env-installer: what gets installed on Windows", result.stderr
+    assert packages == "    Packages:"
+    # items are indented by 8, their groups by 6; nothing else follows
+    assert all(line.startswith("      ") for line in lines)
+    items = [line[8:].split("  ")[0] for line in lines if line.startswith(" " * 8)]
+    assert set(shown) <= set(items)
+    assert not set(hidden) & set(items)
+    assert ("      Cloud CLIs" in lines) is (flags == "-Cloud")
+    assert "        fd                Find files by name (replaces find)" in lines
+
+
+@pytest.mark.parametrize(
+    ("only", "items"),
+    [
+        ("Go", ["yq", "actionlint", "go", "gopls", "goimports", "dlv"]),
+        ("Cloud", ["aws", "az", "gcloud", "terraform"]),
+    ],
+)
+def test_install_ps1_list_only_shows_that_part(home, only, items):
+    result = run_pwsh(f". '{INSTALL_PS1}'; Show-Package -Only {only} 6>&1", home, path="")
+    lines = [line[8:] for line in result.stdout.splitlines() if line.startswith(" " * 8)]
+    assert [line.split("  ")[0] for line in lines] == items, result.stderr
+
+
+MAIN_SCRIPT = """
+. '{install}'
+function Assert-Windows {{ }}
+function Invoke-Step($Steps) {{ Write-Host "steps: $($Steps.Count)" }}
+Main {flags} 6>&1
+"""
+
+
+@pytest.mark.parametrize(("flags", "mode"), [("", "install"), ("-Upgrade", "upgrade")])
+def test_install_ps1_shows_the_packages_before_the_steps(home, flags, mode):
+    result = run_pwsh(MAIN_SCRIPT.format(install=INSTALL_PS1, flags=flags), home)
+    lines = result.stdout.splitlines()
+    assert lines[:2] == [f"==> App-env-installer: {mode} on Windows", "    Packages:"], (
+        result.stderr
+    )
+    assert lines.index("      Fonts") < lines.index("steps: 7")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="checks the refusal outside Windows")
 def test_install_ps1_refuses_to_run_outside_windows(home):
     result = run_pwsh(f". '{INSTALL_PS1}'; Assert-Windows; 'after'", home)

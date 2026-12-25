@@ -1,12 +1,13 @@
 
 
-.PHONY: help install upgrade go_upgrade cloud_upgrade sync lint format test shellcheck shfmt format-shell actionlint pslint check
+.PHONY: help list install upgrade go_upgrade cloud_upgrade sync lint format test shellcheck shfmt format-shell actionlint pslint check
 
 .DEFAULT_GOAL := help
 
 SHELL_SCRIPTS := install.sh assets/shell/common.sh assets/shell/bashrc.sh assets/shell/bash_profile.sh
 PS_SCRIPTS := install.ps1 assets/shell/profile.ps1
-# make install CLOUD=1 / make upgrade CLOUD=1 also install the cloud CLIs (aws, az, gcloud, terraform)
+# make install CLOUD=1 / make upgrade CLOUD=1 also install the cloud CLIs (aws, az, gcloud, terraform);
+# make list CLOUD=1 shows them too
 CLOUD ?=
 PSLINT := $$r = foreach ($$f in "$(PS_SCRIPTS)".Split(" ")) { Invoke-ScriptAnalyzer -Settings PSScriptAnalyzerSettings.psd1 -Path $$f }; $$r; exit [int][bool]$$r
 
@@ -18,6 +19,9 @@ SHELL := pwsh.exe
 
 help: ##w Show available targets and their descriptions (default target)
 	@Select-String -Path $(firstword $(MAKEFILE_LIST)) -Pattern '^([a-zA-Z_-]+):.*##w? (.*)' | ForEach-Object { '  {0,-13} {1}' -f $$_.Matches[0].Groups[1].Value, $$_.Matches[0].Groups[2].Value }
+
+list: ##w Show every package and what it is for, without installing anything (install.ps1 -List); CLOUD=1 adds the cloud CLIs
+	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -List $(if $(filter 1,$(CLOUD)),-Cloud)
 
 install: ##w Full bootstrap: winget packages, Python via uv (.python-version), install.py -a -y (modifies $HOME); CLOUD=1 adds the cloud CLIs
 	powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 $(if $(filter 1,$(CLOUD)),-Cloud)
@@ -34,6 +38,9 @@ else
 help: ##u Show available targets and their descriptions (default target)
 	@grep -E '^[a-zA-Z_-]+:.*##u? ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*##u? "}; {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
+
+list: ##u Show every package and what it is for, without installing anything (bash install.sh --list); CLOUD=1 adds the cloud CLIs
+	bash install.sh --list $(if $(filter 1,$(CLOUD)),--cloud)
 
 install: ##u Full bootstrap: OS packages (brew/apt), Python via uv (.python-version), install.py -a -y, chsh to zsh (uses sudo, modifies $HOME); CLOUD=1 adds the cloud CLIs
 	bash install.sh $(if $(filter 1,$(CLOUD)),--cloud)

@@ -65,6 +65,19 @@ uv run install.py -a --upgrade    # also update outdated Go tools and Nerd Fonts
 
 Run these from inside the repo, where `uv` finds the project and its dependencies; `install.py` itself resolves every path from its own location, so the working directory does not change what it links. Each `go_tools` entry needs a version (`@latest` or `@v1.2.3`), because `go install` outside a Go module requires one. Go tools and fonts that are already installed are skipped unless you pass `--upgrade` ([details](#updating)); it does not change how dotfiles are linked or repos cloned, so without `-f`, `-t` or `-a` it prints a warning. `bash install.sh --upgrade` and `install.ps1 -Upgrade` pass it through.
 
+## Package list
+
+Before their steps, `install.sh` and `install.ps1` print the packages they cover, grouped and with what each is for. To see only that list, without installing anything:
+
+```bash
+bash install.sh --list              # or: make list
+bash install.sh --list --cloud      # with the cloud CLIs; or: make list CLOUD=1
+```
+
+On Windows, use `install.ps1 -List` (`-List -Cloud`) or the same `make` commands. `--only go` and `--only cloud` narrow the list as they narrow the install. It shows everything the run covers, whether or not you already have it.
+
+The descriptions come from [packages/catalog.txt](../packages/catalog.txt), which only describes: what gets installed is up to the package files, `config.yaml` and the installers. When you add or remove a package there, change its line in `catalog.txt` too; a test fails when the two differ.
+
 ## Optional cloud CLIs
 
 `aws`, `az`, `gcloud` and `terraform` take about 1–1.5 GB together, so the installers add them only on request:
