@@ -6,5 +6,6 @@ brew "awscli"
 brew "hashicorp/tap/terraform"
 
 cask "azure-cli"
-# greedy: brew leaves casks that update themselves alone, but gcloud only does so when told to
+# greedy: brew leaves casks that update themselves alone, but gcloud only does so when told to.
+# install.sh drops it without --upgrade, so brew keeps gcloud in its one batch
 cask "gcloud-cli", greedy: true

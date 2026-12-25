@@ -707,6 +707,8 @@ parse_args "$@"
 """
 BREWFILE = (ROOT / "packages/Brewfile").read_text()
 BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
+# Without --upgrade: brew leaves a cask with an option like greedy out of its one batch
+BREWFILE_CLOUD_BATCHED = BREWFILE_CLOUD.replace('"gcloud-cli", greedy: true', '"gcloud-cli"')
 
 
 @pytest.mark.parametrize(
@@ -714,7 +716,11 @@ BREWFILE_CLOUD = (ROOT / "packages/Brewfile.cloud").read_text()
     [
         ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE),
         (["--upgrade"], ["brew bundle install --upgrade --file=-"], BREWFILE),
-        (["--cloud"], ["brew bundle install --no-upgrade --file=-"], BREWFILE + BREWFILE_CLOUD),
+        (
+            ["--cloud"],
+            ["brew bundle install --no-upgrade --file=-"],
+            BREWFILE + BREWFILE_CLOUD_BATCHED,
+        ),
         (
             ["--upgrade", "--cloud"],
             ["brew bundle install --upgrade --file=-"],
@@ -767,19 +773,26 @@ def test_install_go_for_darwin_takes_it_from_the_brewfile(home, args, expected, 
 
 
 @pytest.mark.parametrize(
-    ("args", "expected"),
+    ("args", "expected", "brewfile"),
     [
-        ([], ["brew bundle install --no-upgrade --file=packages/Brewfile.cloud"]),
+        ([], ["brew bundle install --no-upgrade --file=-"], BREWFILE_CLOUD_BATCHED),
         (
             ["--upgrade"],
-            ["brew update", "brew bundle install --upgrade --file=packages/Brewfile.cloud"],
+            ["brew update", "brew bundle install --upgrade --file=-"],
+            BREWFILE_CLOUD,
         ),
     ],
     ids=["install", "upgrade"],
 )
-def test_install_cloud_pkgs_for_darwin(home, args, expected):
+def test_install_cloud_pkgs_for_darwin(home, args, expected, brewfile):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_cloud_pkgs_for_darwin", *args)
     assert result.stdout.splitlines() == expected, result.stderr
+    assert (home / "Brewfile.1").read_text() == brewfile
+
+
+def test_brewfile_cloud_upgrades_gcloud():
+    # brew only upgrades a cask that updates itself when it is greedy
+    assert BREWFILE_CLOUD_BATCHED != BREWFILE_CLOUD
 
 
 # uv is a fake executable in ~/.local/bin, where the uv installer would have put it

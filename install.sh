@@ -565,13 +565,16 @@ function load_brew_env() {
     done
 }
 
-# brew bundle Brewfile $1 (- reads stdin). Without --upgrade only install what is missing, like
-# winget import --no-upgrade; an explicit --upgrade also wins over HOMEBREW_BUNDLE_NO_UPGRADE
+# One brew bundle of the Brewfiles $@ (stdin without any). Without --upgrade only install what is
+# missing, like winget import --no-upgrade; an explicit --upgrade also wins over
+# HOMEBREW_BUNDLE_NO_UPGRADE
 function brew_bundle() {
     if ((UPGRADE == 1)); then
-        brew bundle install --upgrade --file="$1"
+        cat "$@" | brew bundle install --upgrade --file=-
     else
-        brew bundle install --no-upgrade --file="$1"
+        # greedy only matters to upgrades, and brew installs a cask that has it on its own, after
+        # the batch whose downloads run concurrently
+        cat "$@" | sed 's/, greedy: true$//' | brew bundle install --no-upgrade --file=-
     fi
 }
 
@@ -608,13 +611,13 @@ function install_pkgs_for_darwin() {
         echo "Replacing the claude-code cask with claude-code@latest..."
         brew uninstall --cask claude-code
     fi
-    cat "${brewfiles[@]}" | brew_bundle -
+    brew_bundle "${brewfiles[@]}"
 }
 
 # --only go
 function install_go_for_darwin() {
     setup_brew
-    grep -E '^brew "go"$' packages/Brewfile | brew_bundle -
+    grep -E '^brew "go"$' packages/Brewfile | brew_bundle
 }
 
 # --only cloud
