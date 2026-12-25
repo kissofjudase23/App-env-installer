@@ -172,7 +172,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
 | winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
-| fzf, eza, delta, starship, yq, actionlint, Neovim (Ubuntu) | Installs eza, delta, starship, yq and actionlint when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
+| fzf, eza, delta, starship, yq, lazygit, actionlint, Neovim (Ubuntu) | Installs eza, delta, starship, yq, lazygit and actionlint when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
 | Go in `/usr/local/go` (Ubuntu) | Installs it if `go` is missing or older than 1.21 | Same, because projects get newer Go versions through `GOTOOLCHAIN`; `make go_upgrade` ([below](#upgrading-only-go-or-only-the-cloud-clis)) replaces it with the latest release |
 | Go tools | Installs those missing from the Go bin directory (`go env GOBIN`, or `bin` under the first `GOPATH` entry; default `~/go/bin`) | Also rebuilds installed ones whose module is older than the version in `config.yaml` (e.g. `@latest`, looked up with one `go list -m`) or that an older Go built; up-to-date ones are skipped |
 | Cloud CLIs, only with `--cloud` (`-Cloud`) ([details](#optional-cloud-clis)) | Installs missing ones; on Ubuntu, the AWS CLI when `/usr/local/bin/aws` is missing | Also upgrades them; on Ubuntu, reinstalls the latest AWS CLI; on Windows, `gcloud` upgrades [through its own updater](windows.md#installation) |
@@ -222,7 +222,7 @@ Symlinks (macOS, Linux) and stubs (Windows) point at absolute paths in this repo
 | All | Go tools | Delete them from `$(go env GOPATH)/bin` |
 | All | Python installed by uv | `uv python uninstall --all` |
 | Linux | Nerd Fonts | `rm -rf ~/.local/share/fonts/NerdFonts && fc-cache -f` |
-| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,yq,actionlint,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
+| Ubuntu | GitHub-release tools, and the `fd` / `bat` links to `fdfind` / `batcat` | `sudo rm /usr/local/bin/{fzf,eza,delta,starship,yq,lazygit,actionlint,nvim,fd,bat}` and `sudo rm -rf /opt/nvim` |
 | Ubuntu | Go bootstrap | `sudo rm -rf /usr/local/go` |
 | Ubuntu | gh apt repository | `sudo rm /etc/apt/keyrings/githubcli-archive-keyring.gpg /etc/apt/sources.list.d/github-cli.list` |
 | Ubuntu | Cloud CLI apt repositories (`--cloud`) | `sudo rm /etc/apt/sources.list.d/{azure-cli,google-cloud-sdk,hashicorp}.list /etc/apt/keyrings/{microsoft,cloud.google,hashicorp}.asc` |

@@ -51,8 +51,12 @@ def winget_ids(path: str) -> list[str]:
 
 def install_sh_ids() -> list[str]:
     # The GitHub binaries, plus what install.sh installs with a function of its own
-    binaries = re.findall(r'install_github_binary \S+ ".+\$" (\w+)', read("install.sh"))
-    return [f"direct:{name}" for name in [*binaries, "nvim", "go", "uv"]]
+    binaries = re.findall(
+        r'install_github_binary \S+ ".+\$" (\w+)|^    install_release_tool (\w+)',
+        read("install.sh"),
+        re.M,
+    )
+    return [f"direct:{a or b}" for a, b in binaries] + ["direct:nvim", "direct:go", "direct:uv"]
 
 
 def config_ids() -> list[str]:

@@ -51,6 +51,7 @@ yq               | Query and edit YAML                                  | brew:y
 gh               | GitHub pull requests, issues and CI                  | brew:gh apt:gh winget:GitHub.cli
 delta            | Readable, highlighted git diffs                      | brew:git-delta direct:delta winget:dandavison.delta
 tig              | Browse git history in the terminal                   | brew:tig apt:tig
+lazygit          | Stage, commit and rebase in a terminal UI            | brew:lazygit direct:lazygit winget:JesseDuffield.lazygit
 
 [editor] Editor and code checks
 neovim           | Text editor (replaces vim)                           | brew:neovim direct:nvim winget:Neovim.Neovim
@@ -72,6 +73,7 @@ Copilot CLI      | GitHub Copilot in the terminal                       | cask:c
 
 [system] System and network
 btop             | Watch CPU, memory and processes (replaces top)       | brew:btop apt:btop
+hyperfine        | Measure how long commands take                       | brew:hyperfine apt:hyperfine winget:sharkdp.hyperfine
 dig              | Look up DNS records                                  | apt:bind9-dnsutils
 nc               | Test network connections                             | apt:netcat-openbsd
 openssl          | Certificates and encryption                          | apt:openssl winget:ShiningLight.OpenSSL.Light

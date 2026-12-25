@@ -495,11 +495,11 @@ MENU = """\
       1 [x] shell   dotfiles, starship, Windows Terminal, PSFzf
       2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat
       3 [x] data    +yq
-      4 [x] git     gh, delta
+      4 [x] git     gh, delta, lazygit
       5 [x] editor  neovim, shellcheck, shfmt, actionlint, PSScriptAnalyzer
       6 [x] go      go, gopls, goimports, dlv
       7 [x] ai      Claude Code, Copilot CLI
-      8 [x] system  openssl
+      8 [x] system  hyperfine, openssl
       9 [x] fonts   Meslo, Mononoki
      10 [ ] cloud   +aws, az, gcloud, terraform
 """

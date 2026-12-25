@@ -22,6 +22,8 @@ them together. Each tool has full docs at `<tool> --help` and on its project pag
 | [gh](https://cli.github.com/) | GitHub web UI | Brewfile | official apt repo | winget |
 | [btop](https://github.com/aristocratos/btop) | `top`, `htop` | Brewfile | apt | — |
 | [tig](https://jonas.github.io/tig/) | `git log` browsing | Brewfile | apt | — |
+| [lazygit](https://github.com/jesseduffield/lazygit) | `git add -p`, `git rebase -i` | Brewfile | GitHub release → `/usr/local/bin/lazygit` | winget |
+| [hyperfine](https://github.com/sharkdp/hyperfine) | `time` | Brewfile | apt | winget |
 | [tmux](https://github.com/tmux/tmux) | `screen` | Brewfile | apt | — |
 | [starship](https://starship.rs/) | shell prompt | Brewfile | GitHub release → `/usr/local/bin/starship` | winget |
 
@@ -312,6 +314,10 @@ terraform init && terraform plan
   `k` kills the selected process.
 - **tig**: text UI for git, configured by [tigrc](../assets/tig/tigrc). `tig` browses the log,
   `tig status` stages hunks, `tig blame <file>`, `tig <branch>..<branch>`.
+- **lazygit**: full-screen git; run it inside a repo. `space` stages a file, `enter` opens it to stage
+  single lines, `c` commits, `P` pushes, `?` lists the keys of the current panel.
+- **hyperfine**: runs commands several times and compares how long they take, e.g.
+  `hyperfine --warmup 3 'zsh -i -c exit' 'bash -i -c exit'` for the start of a shell.
 - **tmux**: terminal multiplexer, configured by [tmux.conf](../assets/tmux/tmux.conf). The prefix
   is `Ctrl-a` (screen-like): `prefix c` new window, `prefix n`/`p` next/previous,
   `prefix |` / `prefix -` split (new panes and windows keep the current directory),

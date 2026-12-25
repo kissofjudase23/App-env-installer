@@ -40,7 +40,7 @@ Both scripts:
   - Installs the apt packages (`DEBIAN_FRONTEND=noninteractive` through `sudo env`) and uv. The uv installer runs with `UV_NO_MODIFY_PATH=1`, so it never edits rc files; `--upgrade` runs `uv self update`.
   - Links `fdfind`/`batcat` as `fd`/`bat`.
   - Bootstraps Go when it is missing or older than 1.21 (the go.dev tarball, sha256-checked, into `/usr/local/go`), then starts the Go tools build. Only `--upgrade --only go` replaces a newer one.
-  - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta, starship, yq and actionlint when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
+  - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta, starship, yq, lazygit and actionlint when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
   - `--upgrade` reinstalls each of those unless `release_is_latest` finds that its `--version` already reports the latest release tag.
   - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`; HTTPS only, AWS publishes no checksum).
 - The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`on_exit`, which calls `stop_go_tools`) kills a leftover build.

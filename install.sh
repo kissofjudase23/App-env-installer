@@ -723,6 +723,14 @@ function install_github_binary() {
     sudo install -m 0755 "$(find "${tmp_dir}" -type f -name "${file}" | head -n1)" "${RELEASE_BIN_DIR}/${binary}"
 }
 
+# Install release binary $1 as install_github_binary does, from repo $2, unless this run leaves it out
+# or keeps the installed one
+function install_release_tool() {
+    if wanted "direct:$1" && ! keep_release "$2" "${RELEASE_BIN_DIR}/$1"; then
+        install_github_binary "$2" "$3" "$1" "${4:-}"
+    fi
+}
+
 ####### Ubuntu #######
 
 # $1: arch naming used by the release assets: go (amd64), rust (x86_64/aarch64), nvim (x86_64/arm64)
@@ -904,27 +912,14 @@ function install_release_tools_for_ubuntu() {
 
     # 24.04's apt eza (0.18) and delta (0.16) are far behind upstream; the GitHub releases
     # keep every supported Ubuntu on the same version, so only our own copy counts as installed
-    if wanted direct:eza && ! keep_release eza-community/eza "${RELEASE_BIN_DIR}/eza"; then
-        install_github_binary eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" eza
-    fi
-
-    if wanted direct:delta && ! keep_release dandavison/delta "${RELEASE_BIN_DIR}/delta"; then
-        install_github_binary dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$" delta
-    fi
-
+    install_release_tool eza eza-community/eza "^eza_${rust_arch}-unknown-linux-gnu\\.tar\\.gz$"
+    install_release_tool delta dandavison/delta "^delta-.*-${rust_arch}-unknown-linux-gnu\\.tar\\.gz$"
     # starship publishes aarch64 builds for musl only; the static binary runs on any Ubuntu
-    if wanted direct:starship && ! keep_release starship/starship "${RELEASE_BIN_DIR}/starship"; then
-        install_github_binary starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$" starship
-    fi
-
-    # apt's yq is a different tool, and apt has no actionlint
-    if wanted direct:yq && ! keep_release mikefarah/yq "${RELEASE_BIN_DIR}/yq"; then
-        install_github_binary mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" yq "yq_linux_${arch}"
-    fi
-
-    if wanted direct:actionlint && ! keep_release rhysd/actionlint "${RELEASE_BIN_DIR}/actionlint"; then
-        install_github_binary rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$" actionlint
-    fi
+    install_release_tool starship starship/starship "^starship-${rust_arch}-unknown-linux-musl\\.tar\\.gz$"
+    # apt's yq is a different tool, 24.04's apt has no lazygit, and neither release has actionlint
+    install_release_tool yq mikefarah/yq "^yq_linux_${arch}\\.tar\\.gz$" "yq_linux_${arch}"
+    install_release_tool lazygit jesseduffield/lazygit "^lazygit_.*_linux_$(ubuntu_arch nvim)\\.tar\\.gz$"
+    install_release_tool actionlint rhysd/actionlint "^actionlint_.*_linux_${arch}\\.tar\\.gz$"
 }
 
 function install_neovim_for_ubuntu() {
@@ -1229,7 +1224,7 @@ function plan_steps() {
             STEPS+=("install_pkgs_for_darwin|${missing} Homebrew packages")
         fi
     else
-        names="$(wanted_names direct fzf eza delta starship yq actionlint)"
+        names="$(wanted_names direct fzf eza delta starship yq lazygit actionlint)"
         if [[ -n "${names}" ]]; then
             STEPS+=("install_release_tools_for_ubuntu|${latest} ${names} (GitHub releases)")
         fi

@@ -551,11 +551,11 @@ MENU = """\
                     direnv
       2 [x] search  fd, ripgrep, fzf, zoxide, eza, bat, tree
       3 [x] data    gron, +yq
-      4 [x] git     gh, delta, tig
+      4 [x] git     gh, delta, tig, lazygit
       5 [x] editor  neovim, shellcheck, shfmt, actionlint
       6 [x] go      go, gopls, goimports, dlv
       7 [x] ai      Claude Desktop, Claude Code, +Copilot CLI
-      8 [x] system  btop
+      8 [x] system  btop, hyperfine
       9 [x] fonts   Meslo, Mononoki
      10 [ ] cloud   +aws, +az, +gcloud, +terraform
 """
@@ -628,9 +628,14 @@ select_packages "$@"
 echo ${{RUN_SOURCES}}
 """
     result = run_install_sh(script, home, "--only", "git")
-    assert result.stdout.split() == ["direct:uv", "apt:jq", "apt:gh", "direct:delta", "apt:tig"], (
-        result.stderr
-    )
+    assert result.stdout.split() == [
+        "direct:uv",
+        "apt:jq",
+        "apt:gh",
+        "direct:delta",
+        "apt:tig",
+        "direct:lazygit",
+    ], result.stderr
 
 
 # uname reports $2; /etc/os-release is the fixture file $3
@@ -704,6 +709,7 @@ VERSION_OUTPUT = {
     "delta": "delta 9.9.9",
     "starship": "starship 9.9.9\ntag:v9.9.9\nrust_version:rustc 1.90.0",
     "yq": "yq (https://github.com/mikefarah/yq/) version v9.9.9",
+    "lazygit": "commit=1a2b3c4, build date=2026-11-01T10:00:00Z, version=9.9.9, git version=2.43.0",
     "actionlint": "9.9.9\ninstalled by downloading from release page",
     "nvim": "NVIM v9.9.9\nBuild type: Release",
 }
@@ -738,6 +744,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 f"delta {KEEP}",
                 "install starship",
                 "install yq",
+                "install lazygit",
                 "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
@@ -752,6 +759,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install delta",
                 "install starship",
                 "install yq",
+                "install lazygit",
                 "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
@@ -766,6 +774,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 f"delta {KEEP}",
                 "install starship",
                 "install yq",
+                "install lazygit",
                 "install actionlint",
                 f"Neovim 0.12.1 {KEEP}",
             ],
@@ -780,13 +789,14 @@ def coreutils_path(tmp_path: Path) -> str:
                 "install delta",
                 "install starship",
                 "install yq",
+                "install lazygit",
                 "install actionlint",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
         ),
         (
             "9.9.9",
-            ["fzf", "eza", "delta", "starship", "yq", "actionlint", "nvim"],
+            ["fzf", "eza", "delta", "starship", "yq", "lazygit", "actionlint", "nvim"],
             ["--upgrade"],
             [
                 f"fzf 9.9.9 {LATEST}",
@@ -794,6 +804,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 f"delta 9.9.9 {LATEST}",
                 f"starship 9.9.9 {LATEST}",
                 f"yq 9.9.9 {LATEST}",
+                f"lazygit 9.9.9 {LATEST}",
                 f"actionlint 9.9.9 {LATEST}",
                 f"nvim 9.9.9 {LATEST}",
             ],
@@ -808,6 +819,7 @@ def coreutils_path(tmp_path: Path) -> str:
                 f"delta 9.9.9 {LATEST}",
                 f"starship 9.9.9 {LATEST}",
                 "install yq",
+                "install lazygit",
                 "install actionlint",
                 "Installing Neovim v9.9.9 to {nvim_root}...",
             ],
@@ -1003,7 +1015,10 @@ BUNDLE_UPGRADE = ["brew update", "brew bundle install --upgrade --file=-"]
             "install_pkgs_for_darwin",
             ["--skip", "shell,search,editor,ai,system,fonts"],
             [BUNDLE],
-            [f'brew "{name}"' for name in ("gh", "git", "git-delta", "gron", "jq", "tig", "yq")],
+            [
+                f'brew "{name}"'
+                for name in ("gh", "git", "git-delta", "gron", "jq", "lazygit", "tig", "yq")
+            ],
         ),
         # The tap comes with terraform, and nothing else
         ("install_pkgs_for_darwin", ["--only", "cloud"], [BUNDLE], BREWFILE_CLOUD_BATCHED),
@@ -1119,7 +1134,7 @@ def test_install_pkgs_for_ubuntu_takes_only_the_groups_of_the_run(home):
     # uv belongs to the core group, which is already there
     assert result.stdout.splitlines() == [
         "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade"
-        " bat bind9-dnsutils btop fd-find netcat-openbsd openssl ripgrep tree zoxide"
+        " bat bind9-dnsutils btop fd-find hyperfine netcat-openbsd openssl ripgrep tree zoxide"
     ], result.stderr
 
 

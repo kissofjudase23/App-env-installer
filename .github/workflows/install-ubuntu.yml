@@ -84,7 +84,7 @@ jobs:
         run: |
           source install.sh
           [[ "$(getent passwd root | cut -d: -f7)" == "$(command -v zsh)" ]]
-          zsh -i -c 'for tool in actionlint aws az bat curl delta dig eza fd fzf gcloud gh go nc nvim openssl starship terraform uv yq zoxide; do
+          zsh -i -c 'for tool in actionlint aws az bat curl delta dig eza fd fzf gcloud gh go hyperfine lazygit nc nvim openssl starship terraform uv yq zoxide; do
             command -v "${tool}" > /dev/null || { echo "${tool} not on PATH" >&2; exit 1; }
           done'
           nvim_version="$(zsh -i -c 'nvim --version | head -n1')"
