@@ -649,7 +649,7 @@ def test_install_ps1_installs_missing_pwsh_modules(tmp_path, home):
     assert result.stdout.splitlines() == [
         "1.10.0",
         "pwsh -NoProfile -NonInteractive -Command Install-PSResource 'Test.Missing', 'Test.Other' "
-        "-Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
+        "-Repository PSGallery -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
         "skip: already installed",
     ], result.stderr
 
@@ -1010,7 +1010,7 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, upgrade):
         ),
         "* Install PowerShell modules (PSFzf, PSScriptAnalyzer)",
         "pwsh -NoProfile -NonInteractive -Command Install-PSResource 'PSFzf', 'PSScriptAnalyzer' "
-        "-Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
+        "-Repository PSGallery -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
         "* Run install.py (fonts, git repos)",
         f"{INSTALL_PY} -f -g -y{flag}",
         "* Wait for the Go tools build",

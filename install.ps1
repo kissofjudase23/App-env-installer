@@ -703,9 +703,10 @@ function Install-PwshModule {
         Write-Host 'skip: already installed'
         return
     }
+    # PSGallery: another registered repository may have a module of the same name.
     # Stop: a failed download is otherwise only printed, and pwsh may still exit with 0
-    $script = "Install-PSResource '$($missing -join "', '")' -Scope CurrentUser -TrustRepository -Quiet " +
-        '-ErrorAction Stop'
+    $script = "Install-PSResource '$($missing -join "', '")' -Repository PSGallery -Scope CurrentUser " +
+        '-TrustRepository -Quiet -ErrorAction Stop'
     Invoke-Native pwsh @('-NoProfile', '-NonInteractive', '-Command', $script)
 }
 
