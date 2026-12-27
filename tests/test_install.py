@@ -200,9 +200,11 @@ def test_link_dotfiles_writes_gitconfig_stub(tmp_path, home):
     )
 
 
-def test_powershell_stub_quotes_path():
-    src = Path("C:/it's here/profile.ps1")
-    quoted = str(src).replace("'", "''")
+# PowerShell takes all of these for a single quote
+@pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
+def test_powershell_stub_quotes_path(quote):
+    src = Path(f"C:/it{quote}s here/profile.ps1")
+    quoted = str(src).replace(quote, quote * 2)
     assert install.STUBS["powershell"](src).splitlines()[-1] == f". '{quoted}'"
 
 
@@ -211,6 +213,9 @@ def test_vim_stub_quotes_path():
     lines = install.STUBS["vim"](src).splitlines()
     assert lines[0].startswith('" Managed by App-env-installer')
     assert lines[1] == "execute 'source ' . fnameescape('C:/it''s here/vimrc.vim')"
+    # only the ASCII quote is special in Vimscript
+    lines = install.STUBS["vim"](Path("C:/it\u2019s here/vimrc.vim")).splitlines()
+    assert lines[1] == "execute 'source ' . fnameescape('C:/it\u2019s here/vimrc.vim')"
 
 
 def test_link_dotfiles_stub_uses_local_app_data(tmp_path, home):
