@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 
 GITHUB_API = "https://api.github.com/"
 NERD_FONTS_RELEASE_API = f"{GITHUB_API}repos/ryanoasis/nerd-fonts/releases/latest"
-# Like CURL_RETRY in install.sh: retry timeouts, network errors and these statuses
+# Like CURL_OPTS in install.sh: retry timeouts, network errors and these statuses
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 FETCH_ATTEMPTS = 3
 

@@ -274,7 +274,7 @@ def test_version_at_least(home, minimum, current, ok):
     assert result.stdout == ("yes\n" if ok else "no\n"), result.stderr
 
 
-CURL_RETRY = "--retry 3 --connect-timeout 10"
+CURL_OPTS = "--proto =https --retry 3 --connect-timeout 10"
 
 # A function shadows curl and echoes its args plus any header read from stdin
 GITHUB_API_SCRIPT = """
@@ -293,7 +293,7 @@ def test_github_api_sends_token_via_stdin(home, token_var):
     result = run_install_sh(GITHUB_API_SCRIPT, home, env=env)
 
     assert result.stdout.splitlines() == [
-        f"args: {CURL_RETRY} -fsSL -H @- https://api.github.com/repos/o/r/releases/latest",
+        f"args: {CURL_OPTS} -fsSL -H @- https://api.github.com/repos/o/r/releases/latest",
         "stdin: Authorization: Bearer s3cret",
     ], result.stderr
 
@@ -302,8 +302,16 @@ def test_github_api_without_token(home):
     result = run_install_sh(GITHUB_API_SCRIPT, home)
 
     assert result.stdout.splitlines() == [
-        f"args: {CURL_RETRY} -fsSL https://api.github.com/repos/o/r/releases/latest"
+        f"args: {CURL_OPTS} -fsSL https://api.github.com/repos/o/r/releases/latest"
     ], result.stderr
+
+
+def test_every_curl_call_is_https_only():
+    # curl follows a redirect from https to http unless told not to
+    calls = re.findall(r"^[^#\n]*\bcurl (\S+ \S+)", INSTALL_SH.read_text(), re.M)
+    assert len(calls) > 5
+    allowed = ('"${CURL_OPTS[@]}" ', "--proto '=https'")
+    assert [call for call in calls if not call.startswith(allowed)] == []
 
 
 ARCH_SCRIPT = 'source "$1"; machine="$3"; uname() { echo "${machine}"; }; ubuntu_arch "$2"'
@@ -978,7 +986,7 @@ echo "went on"
     result = run_install_sh(script, home, tool_path(tmp_path))
     assert result.returncode == 22
     assert result.stdout == "Homebrew not found, installing...\n"
-    assert f"curl {CURL_RETRY} -fsSL https://raw.githubusercontent.com/Homebrew/" in result.stderr
+    assert f"curl {CURL_OPTS} -fsSL https://raw.githubusercontent.com/Homebrew/" in result.stderr
 
 
 def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
@@ -1313,7 +1321,7 @@ def test_add_apt_repo_installs_key_then_writes_source(
     assert result.returncode == 0
     key = [
         f"sudo mkdir -p -m 755 {tmp_path}",
-        f"curl {CURL_RETRY} -fsSL -o /tmp/key https://example.com/key",
+        f"curl {CURL_OPTS} -fsSL -o /tmp/key https://example.com/key",
         f"sudo install -m 0644 /tmp/key {keyring}",
     ]
     assert result.stderr.splitlines() == [

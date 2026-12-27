@@ -97,7 +97,7 @@ Both scripts:
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.
   - When the archive names it differently, pass that name too (`yq_linux_amd64`).
   - Guard them with `keep_release` (`keep_installed`, or with `--upgrade` `release_is_latest`), so `--upgrade` works and skips a copy that is already the latest.
-- curl calls take `"${CURL_RETRY[@]}"`, except `curl | sh`, where a retry could append to what the shell already read.
+- curl calls take `"${CURL_OPTS[@]}"` (HTTPS only, also after a redirect, and retries), except `curl | sh`, where a retry could append to what the shell already read; it takes only `--proto '=https'`.
 - GitHub API calls go through `github_api` (shell) / `fetch` (Python), which add `GITHUB_TOKEN`/`GH_TOKEN` for `api.github.com` only (`uv self update` gets it as `UV_GITHUB_TOKEN`). Never print or log the token.
   - `github_latest_release` asks for each repo's latest release once per run.
-  - `fetch` retries timeouts, network errors and 408/429/5xx like `CURL_RETRY`, but not 403/404.
+  - `fetch` retries timeouts, network errors and 408/429/5xx like `CURL_OPTS`, but not 403/404.
