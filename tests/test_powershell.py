@@ -392,7 +392,8 @@ def read_list(output: str) -> tuple[list[str], dict[str, bool], str]:
 )
 def test_install_ps1_list_shows_the_windows_packages_only(home, flags, shown, hidden):
     # No PATH, so no winget and no go: the list still works, with nothing marked as installed
-    result = run_pwsh(f". '{INSTALL_PS1}'; Main -List {flags} 6>&1", home, path="")
+    stubs = "function Sync-SessionPath { }; function Get-PwshModuleVersion { }"
+    result = run_pwsh(f". '{INSTALL_PS1}'; {stubs}; Main -List {flags} 6>&1", home, path="")
     groups, items, left_out = read_list(result.stdout)
     assert set(shown) <= set(items)
     assert not set(hidden) & set(items)
@@ -597,25 +598,76 @@ function go {{
         }}
     }}
 }}
+function Get-PwshModuleVersion($Name) {{ if ($Name -eq 'PSFzf') {{ '2.7.9' }} }}
 $versions = Get-InstalledVersion (Get-Catalog)
 $versions.Keys | Sort-Object | ForEach-Object {{ "$_ $($versions[$_])" }}
 """
 
 
-def test_install_ps1_reads_installed_versions(home):
+@pytest.mark.parametrize(
+    ("on_path", "gcloud"), [(True, "596.0.2"), (False, "-")], ids=["gcloud", "gcloud-not-on-path"]
+)
+def test_install_ps1_reads_installed_versions(tmp_path, home, on_path, gcloud):
+    # winget cannot tell gcloud's version
+    sdk = tmp_path / "google-cloud-sdk"
+    (sdk / "bin").mkdir(parents=True)
+    (sdk / "bin/gcloud.cmd").touch(mode=0o755)
+    (sdk / "VERSION").write_text("596.0.2")
     (home / ".gitconfig").write_text("# Managed by App-env-installer; edit x instead\n")
     font = home / LOCAL_APP_DATA / "Microsoft/Windows/Fonts/NerdFonts/Meslo"
     font.mkdir(parents=True)
     (font / ".release").write_text("v3.5.1\n")
-    result = run_pwsh(VERSIONS_SCRIPT.format(install=INSTALL_PS1), home)
+    script = VERSIONS_SCRIPT.format(install=INSTALL_PS1)
+    result = run_pwsh(script, home, path=str(sdk / "bin") if on_path else "")
     assert result.stdout.splitlines() == [
         "dotfiles:all -",
         "font:Meslo 3.5.1",
         "go:golang.org/x/tools/cmd/goimports 0.54.0",
-        # winget cannot tell gcloud's version
-        "winget:Google.CloudSDK -",
+        "pwsh:PSFzf 2.7.9",
+        f"winget:Google.CloudSDK {gcloud}",
         "winget:sharkdp.fd 10.5.2",
     ], result.stderr
+
+
+PWSH_MODULES_SCRIPT = """
+. '{install}'
+function Invoke-Native($Command, $Arguments) {{ Write-Host "$Command $Arguments" }}
+$env:ProgramFiles = '{program_files}'
+Get-PwshModuleVersion 'Test.Installed'
+Install-PwshModule 'Test.Installed', 'Test.Missing', 'Test.Other' 6>&1
+Install-PwshModule 'Test.Installed' 6>&1
+"""
+
+
+def test_install_ps1_installs_missing_pwsh_modules(tmp_path, home):
+    # Windows PowerShell's directory for all users, which pwsh searches too
+    module = tmp_path / "WindowsPowerShell/Modules/Test.Installed"
+    for version in ("1.9.0", "1.10.0", "en-US"):
+        (module / version).mkdir(parents=True)
+    script = PWSH_MODULES_SCRIPT.format(install=INSTALL_PS1, program_files=tmp_path)
+    result = run_pwsh(script, home)
+    assert result.stdout.splitlines() == [
+        "1.10.0",
+        "pwsh -NoProfile -NonInteractive -Command Install-PSResource 'Test.Missing', 'Test.Other' "
+        "-Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
+        "skip: already installed",
+    ], result.stderr
+
+
+def test_install_ps1_sync_path_keeps_each_directory_once(home):
+    script = f"""
+. '{INSTALL_PS1}'
+$separator = [IO.Path]::PathSeparator
+$env:Path = 'first', 'second', '', 'FIRST' -join $separator
+Sync-SessionPath
+$once = $env:Path
+Sync-SessionPath
+"same=$($once -eq $env:Path)"
+# the registry's directories come first
+($env:Path -split $separator)[-2..-1]
+"""
+    result = run_pwsh(script, home)
+    assert result.stdout.splitlines() == ["same=True", "first", "second"], result.stderr
 
 
 CHANGES_SCRIPT = """
@@ -813,40 +865,53 @@ def test_install_ps1_imports_the_given_packages(home, ids, flag, imports):
     ], result.stderr
 
 
-# Get-Process is replaced by a stub that finds only the listed processes
+# Get-Process is replaced by a stub that finds only the processes of the listed programs
 UPGRADE_SKIP_SCRIPT = """
 . '{install}'
 function Get-Process {{
     [CmdletBinding()]
     param([string] $Name)
-    if (@({running}) -contains $Name) {{ $Name }}
+    @({running}) | Where-Object {{ $_ -like "*\\$Name.exe" }} |
+        ForEach-Object {{ [pscustomobject]@{{ Path = $_ }} }}
 }}
 Get-WingetUpgradeSkip -Ids @({ids}) 6>&1
 """
-MAIN_IDS = ["Git.Git", "Microsoft.PowerShell", "Microsoft.WindowsTerminal", "GitHub.Copilot"]
+MAIN_IDS = [
+    "Git.Git",
+    "Anthropic.ClaudeCode",
+    "Microsoft.PowerShell",
+    "Microsoft.WindowsTerminal",
+    "GitHub.Copilot",
+]
+PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
+TERMINAL = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe"
+CLAUDE_CODE = r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe"
+CLAUDE_DESKTOP = r"C:\Program Files\WindowsApps\Claude\app\claude.exe"
 
 
 @pytest.mark.parametrize(
     ("ids", "running", "expected"),
     [
         (MAIN_IDS, [], ["GitHub.Copilot"]),
-        (MAIN_IDS, ["pwsh"], ["GitHub.Copilot", "Microsoft.PowerShell"]),
-        (MAIN_IDS, ["WindowsTerminal"], ["GitHub.Copilot", "Microsoft.WindowsTerminal"]),
+        (MAIN_IDS, [PWSH], ["GitHub.Copilot", "Microsoft.PowerShell"]),
+        (MAIN_IDS, [TERMINAL], ["GitHub.Copilot", "Microsoft.WindowsTerminal"]),
+        (MAIN_IDS, [CLAUDE_DESKTOP, CLAUDE_CODE], ["GitHub.Copilot", "Anthropic.ClaudeCode"]),
+        (MAIN_IDS, [CLAUDE_DESKTOP], ["GitHub.Copilot"]),
         (
             MAIN_IDS,
-            ["pwsh", "WindowsTerminal"],
+            [PWSH, TERMINAL],
             ["GitHub.Copilot", "Microsoft.PowerShell", "Microsoft.WindowsTerminal"],
         ),
         # the cloud list has neither of the two: nothing printed
         (
             ["Amazon.AWSCLI", "Google.CloudSDK"],
-            ["pwsh", "WindowsTerminal"],
+            [PWSH, TERMINAL],
             ["Google.CloudSDK"],
         ),
     ],
-    ids=["idle", "pwsh", "terminal", "both", "cloud-file"],
+    ids=["idle", "pwsh", "terminal", "claude-code", "claude-desktop", "both", "cloud-file"],
 )
-def test_install_ps1_skips_upgrading_running_pwsh_and_terminal(home, ids, running, expected):
+def test_install_ps1_skips_upgrading_running_programs(home, ids, running, expected):
     script = UPGRADE_SKIP_SCRIPT.format(
         install=INSTALL_PS1, ids=ps_list(ids), running=ps_list(running)
     )
@@ -886,6 +951,7 @@ function Assert-Windows {{ }}
 function Install-WingetPackage($Ids, [switch] $Upgrade) {{ Write-Host "winget $Ids $Upgrade" }}
 function Invoke-Native($Command, $Arguments) {{ Write-Host "$Command $Arguments" }}
 function Sync-SessionPath {{ Write-Host 'sync PATH' }}
+function Get-PwshModuleVersion {{ }}
 function Invoke-GcloudUpdate {{ Write-Host 'update gcloud' }}
 function Install-GoTool([switch] $Upgrade) {{ Write-Host "build $Upgrade" }}
 function Wait-GoTool {{ Write-Host 'wait' }}
@@ -912,7 +978,9 @@ def run_install_steps(home: Path, flags: str) -> list[str]:
     lines = result.stdout.splitlines()
     done = next((i for i, line in enumerate(lines) if line.startswith("==> Done")), None)
     assert done is not None, result.stdout + result.stderr
-    return [line for line in lines[1:done] if line and not line.startswith("    Not in this run")]
+    # before the lookup of what is installed: this window may lack what earlier runs put on PATH
+    assert lines[1] == "sync PATH"
+    return [line for line in lines[2:done] if line and not line.startswith("    Not in this run")]
 
 
 @pytest.mark.parametrize("upgrade", [False, True], ids=["install", "upgrade"])
@@ -941,9 +1009,8 @@ def test_install_ps1_steps_build_go_tools_while_packages_install(home, upgrade):
             * upgrade
         ),
         "* Install PowerShell modules (PSFzf, PSScriptAnalyzer)",
-        "pwsh -NoProfile -NonInteractive -Command foreach ($m in 'PSFzf', 'PSScriptAnalyzer') { "
-        "if (-not (Get-Module -ListAvailable $m)) { "
-        "Install-PSResource $m -Scope CurrentUser -TrustRepository -Quiet } }",
+        "pwsh -NoProfile -NonInteractive -Command Install-PSResource 'PSFzf', 'PSScriptAnalyzer' "
+        "-Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop",
         "* Run install.py (fonts, git repos)",
         f"{INSTALL_PY} -f -g -y{flag}",
         "* Wait for the Go tools build",

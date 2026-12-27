@@ -246,13 +246,31 @@ function Get-WingetVersion {
     $versions
 }
 
+# gcloud's version from its own files: its installer records none, and its updater tells winget nothing
+function Get-GcloudVersion {
+    $gcloud = Get-Command gcloud.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if ($gcloud) {
+        Get-Content (Join-Path (Split-Path (Split-Path $gcloud)) 'VERSION') -ErrorAction SilentlyContinue
+    }
+}
+
+# The newest version of the PowerShell module $Name where every pwsh window finds it. Get-Module in a
+# pwsh started from 5.1 would also search the user's modules for 5.1, which other pwsh windows do not
+function Get-PwshModuleVersion {
+    param([Parameter(Mandatory)] [string] $Name)
+    $dirs = "$([Environment]::GetFolderPath('MyDocuments'))\PowerShell\Modules",
+        "$env:ProgramFiles\PowerShell\Modules", "$env:ProgramFiles\WindowsPowerShell\Modules"
+    Get-Item ($dirs | ForEach-Object { "$_\$Name\*" }) -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Name -as [version] } | Sort-Object | Select-Object -Last 1 | ForEach-Object { "$_" }
+}
+
 # Versions of the Go tools in the Go bin directory, by "go:<package path>"
 function Get-GoToolVersion {
     $versions = @{}
     $dir = go env GOBIN
     if (-not $dir) { $dir = Join-Path ((go env GOPATH) -split [IO.Path]::PathSeparator)[0] 'bin' }
     # For each binary a line "path <package>", then "mod <module> v1.2.3 <checksum>"
-    foreach ($line in go version -m $dir) {
+    foreach ($line in go version -m $dir 2>$null) {
         if ($line -match '^\s+path\s+(\S+)') { $path = $Matches[1] }
         if ($line -match '^\s+mod\s+\S+\s+v(\S+)') { $versions["go:$path"] = $Matches[1] }
     }
@@ -280,10 +298,13 @@ function Get-InstalledVersion {
                 if (Test-Path $dir) { $found[$package.Source] = "$(Get-Content "$dir\.release")".TrimStart('v') }
             }
             'pwsh' {
-                $dirs = [Environment]::GetFolderPath('MyDocuments'), $env:ProgramFiles |
-                    ForEach-Object { "$_\PowerShell\Modules\$name\*" }
-                $module = Get-Item $dirs | Sort-Object { [version] $_.Name } | Select-Object -Last 1
-                if ($module) { $found[$package.Source] = $module.Name }
+                $version = Get-PwshModuleVersion $name
+                if ($version) { $found[$package.Source] = $version }
+            }
+            'winget' {
+                if ($name -eq 'Google.CloudSDK' -and $found.ContainsKey($package.Source)) {
+                    $found[$package.Source] = Get-GcloudVersion
+                }
             }
         }
     }
@@ -525,12 +546,19 @@ function Assert-Windows {
 # Which of the package $Ids winget must not upgrade now. Copilot CLI updates its portable exe in place,
 # so winget refuses to remove the "modified" package; gcloud's installer records no version, so winget
 # cannot tell that it is outdated and Invoke-GcloudUpdate upgrades it; the installers of PowerShell 7
-# (MSI) and Windows Terminal (MSIX) cannot replace a running pwsh, or would close the terminal this
-# script runs in.
+# (MSI), Windows Terminal (MSIX) and Claude Code (portable exe) cannot replace a running pwsh or
+# claude, or would close the terminal this script runs in.
 function Get-WingetUpgradeSkip {
     param([string[]] $Ids = @())
     $skip = @('GitHub.Copilot', 'Google.CloudSDK' | Where-Object { $Ids -contains $_ })
+    # Process name, what to do, and where the process runs from if other programs have that name too
     $running = [ordered]@{
+        'Anthropic.ClaudeCode' = @(
+            'claude',
+            'close every Claude Code session, then run: winget upgrade Anthropic.ClaudeCode',
+            # not Claude Desktop, or a Claude Code from its native installer
+            '*\WinGet\*'
+        )
         'Microsoft.PowerShell' = @('pwsh', 'close every pwsh, then from cmd run: winget upgrade Microsoft.PowerShell')
         'Microsoft.WindowsTerminal' = @(
             'WindowsTerminal',
@@ -539,8 +567,8 @@ function Get-WingetUpgradeSkip {
     }
     foreach ($id in $running.Keys) {
         if ($Ids -notcontains $id) { continue }
-        $process, $hint = $running[$id]
-        if (Get-Process $process -ErrorAction SilentlyContinue) {
+        $process, $hint, $path = $running[$id]
+        if (Get-Process $process -ErrorAction SilentlyContinue | Where-Object { -not $path -or $_.Path -like $path }) {
             $skip += $id
             Write-Host "Skip upgrading $id while $process is running; $hint"
         }
@@ -619,20 +647,34 @@ function Invoke-GcloudUpdate {
     }
 }
 
-# winget installers update the registry PATH, not this session's
+# winget installers update the registry PATH, not this session's. Each directory only once: cmd, which
+# runs gcloud.cmd, fails on a PATH of over 8191 characters
 function Sync-SessionPath {
-    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = "$machine;$user;$env:Path"
+    $separator = [IO.Path]::PathSeparator
+    $all = @(
+        [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        [Environment]::GetEnvironmentVariable('Path', 'User')
+        $env:Path
+    ) -join $separator
+    $dirs = @()
+    foreach ($dir in $all -split $separator) {
+        if ($dir -and $dirs -notcontains $dir) { $dirs += $dir }
+    }
+    $env:Path = $dirs -join $separator
 }
 
 # PSScriptAnalyzer backs `make pslint`; PSFzf adds fzf key bindings in profile.ps1.
 # Runs in pwsh, whose bundled PSResourceGet (7.4+) needs no NuGet provider prompt.
 function Install-PwshModule {
     param([Parameter(Mandatory)] [string[]] $Names)
-    $script = "foreach (`$m in '$($Names -join "', '")') { " +
-        "if (-not (Get-Module -ListAvailable `$m)) { " +
-        "Install-PSResource `$m -Scope CurrentUser -TrustRepository -Quiet } }"
+    $missing = @($Names | Where-Object { -not (Get-PwshModuleVersion $_) })
+    if (-not $missing) {
+        Write-Host 'skip: already installed'
+        return
+    }
+    # Stop: a failed download is otherwise only printed, and pwsh may still exit with 0
+    $script = "Install-PSResource '$($missing -join "', '")' -Scope CurrentUser -TrustRepository -Quiet " +
+        '-ErrorAction Stop'
     Invoke-Native pwsh @('-NoProfile', '-NonInteractive', '-Command', $script)
 }
 
@@ -803,6 +845,8 @@ function Main {
     if ($List) { $title = 'what gets installed on Windows' }
     Write-Heading "==> App-env-installer: $title"
 
+    # What earlier runs installed, which this window may have started without
+    Sync-SessionPath
     $before = Get-InstalledVersion $catalog
     if ($Menu) {
         $run = @(Read-GroupChoice $groups $catalog -Versions $before -Run $run)

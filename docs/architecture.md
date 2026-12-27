@@ -49,7 +49,7 @@ Both scripts:
 
 `install.ps1` (Windows PowerShell 5.1 compatible, `Set-StrictMode` + `$ErrorActionPreference = 'Stop'`, native commands through `Invoke-Native`). `Get-InstallStep` builds the step list, whose actions get their step as an argument and read `$Upgrade` from `Main`:
 
-- `winget import` runs in two steps, each followed by `Sync-SessionPath`, which reloads `PATH` from the registry:
+- `winget import` runs in two steps, each followed by `Sync-SessionPath`, which reloads `PATH` from the registry and keeps each directory once. `Main` calls it before the first version lookup too, for a window that is older than what an earlier run installed:
   - First `$GoToolchainIds` (Go and uv), so `Install-GoTool` can start the Go tools build (`Start-Process`, output in temp files, process in `$script:GoToolBuild`).
   - Then all other packages of the run while it compiles, the cloud CLIs included.
   - `Invoke-WingetImport` writes the import file: the packages with the given IDs from [packages/winget-packages.json](../packages/winget-packages.json) and [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json).
@@ -58,7 +58,8 @@ Both scripts:
   - `Google.CloudSDK` is skipped: its installer records no version, so winget never finds it outdated. With `-Upgrade`, `Invoke-GcloudUpdate` runs after the import instead: when `gcloud components list` shows an update, it runs `gcloud components update` elevated (winget installs gcloud into Program Files) on a copy of gcloud's Python, which the update replaces.
   - `Microsoft.PowerShell` is skipped while any pwsh runs: its MSI cannot replace a running pwsh.
   - `Microsoft.WindowsTerminal` is skipped while it runs: its MSIX upgrade would close the terminal the installer runs in.
-- Then it installs the PSScriptAnalyzer + PSFzf modules (the catalog's `pwsh:` sources) via pwsh, runs install.py for the fonts (`Invoke-InstallPy`) and waits for the build (`Wait-GoTool`). `Main`'s `finally` runs `taskkill /T` on a leftover build.
+  - `Anthropic.ClaudeCode` is skipped while winget's copy of `claude` runs (told by its path, as Claude Desktop has the same process name): Windows locks the portable exe, and the failed import would end the run.
+- Then it installs the PSScriptAnalyzer + PSFzf modules (the catalog's `pwsh:` sources) via pwsh, unless `Get-PwshModuleVersion` finds them where every pwsh window looks, runs install.py for the fonts (`Invoke-InstallPy`) and waits for the build (`Wait-GoTool`). `Main`'s `finally` runs `taskkill /T` on a leftover build.
 - Neovim comes from winget (no vim on Windows).
 
 ## Stage 2: install.py

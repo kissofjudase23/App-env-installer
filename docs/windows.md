@@ -20,13 +20,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun           # also 
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts    # leave out groups of packages
 ```
 
-`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with three exceptions:
+`-Upgrade` also upgrades what is already installed ([what each run updates](configuration.md#updating)), with four exceptions:
 
 - **PowerShell 7** is skipped while any `pwsh` window is open, because its installer cannot replace a running `pwsh`. Close them and run `winget upgrade Microsoft.PowerShell` from `cmd` or Windows PowerShell.
 - **Windows Terminal** is skipped while it runs, because its upgrade would close the terminal the installer runs in. On Windows 11 the Microsoft Store updates it; elsewhere close it and run `winget upgrade Microsoft.WindowsTerminal` from Windows PowerShell.
+- **Claude Code** is skipped while the `claude` that winget installed runs, because Windows locks its exe. Close every session and run `winget upgrade Anthropic.ClaudeCode`.
 - **GitHub Copilot CLI** is never upgraded: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
 
-With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell which version is installed. When there is an update, Windows asks for administrator rights and the update runs in a new window.
+With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell that it is outdated. When there is an update, Windows asks for administrator rights and the update runs in a new window.
 
 Without options, it first asks which groups of packages to install ([details](configuration.md#choosing-groups)). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 
