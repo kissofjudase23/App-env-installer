@@ -43,7 +43,7 @@ Both scripts:
   - Installs GitHub releases into `RELEASE_BIN_DIR` (`/usr/local/bin`, which wins over apt's older copies on PATH): fzf when missing or older than 0.63 (which fzf.vim needs), eza, delta, starship, yq, lazygit, actionlint and Copilot CLI when missing there, and Neovim when missing or older than 0.11 (into `/opt/nvim`).
   - Go and Neovim are directories: `unpack_root` unpacks them under a temporary name and renames that, so an interrupted run never leaves half of one that later runs take for installed.
   - `--upgrade` reinstalls each of those unless `release_is_latest` finds that its `--version` already reports the latest release tag.
-  - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`; HTTPS only, AWS publishes no checksum).
+  - With `--cloud`: installs `packages/apt-cloud-packages.txt` (`apt_install`) and runs AWS's official installer (`/usr/local/aws-cli`, linked in `RELEASE_BIN_DIR`) once `verify_signature` has checked its PGP signature, as AWS publishes no checksum. [packages/aws-cli.asc](../packages/aws-cli.asc) is the public key from [AWS's install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). gpgv also accepts it after its expiry date, which AWS keeps extending, so replace the file only when AWS signs with another key.
 - The background build is `start_go_tools` (`GO_TOOLS_PID`, output in `GO_TOOLS_LOG`) and `wait_go_tools`; the `EXIT` trap (`on_exit`, which calls `stop_go_tools`) kills a leftover build.
 - `sudo chsh` to zsh, when `login_shell` (dscl/getent, not the stale `$SHELL`) differs, runs right after the first package step, which installs zsh: on macOS it can be the first command that needs a password, and nobody should have to wait for that. An account that is not in `/etc/passwd` (LDAP, AD) is skipped, because `chsh` fails for it. A `sudo -v` up front would not help, because brew resets sudo's cached credentials.
 
@@ -55,7 +55,7 @@ Both scripts:
   - `Invoke-WingetImport` writes the import file: the packages with the given IDs from [packages/winget-packages.json](../packages/winget-packages.json) and [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json).
 - `-Upgrade` imports the packages `Get-WingetUpgradeSkip` names with `--no-upgrade` (install only) and the rest without it (install + upgrade), one pass each.
   - `GitHub.Copilot` is skipped: its portable exe updates itself, so winget refuses to remove the "modified" package.
-  - `Google.CloudSDK` is skipped: its installer records no version, so winget never finds it outdated. With `-Upgrade`, `Invoke-GcloudUpdate` runs after the import instead: when `gcloud components list` shows an update, it runs `gcloud components update` elevated (winget installs gcloud into Program Files) on a copy of gcloud's Python, which the update replaces.
+  - `Google.CloudSDK` is skipped: its installer records no version, so winget never finds it outdated. With `-Upgrade`, `Invoke-GcloudUpdate` runs after the import instead: when `gcloud components list` shows an update, it runs `gcloud components update` on a copy of gcloud's Python, which the update replaces. For a gcloud in Program Files, where winget installs it, that needs an elevated process. This one makes the copy itself, in Program Files too, and unsets the variables that `gcloud.cmd` takes code from, so that other programs of the user cannot change what runs as administrator. A gcloud from elsewhere, which the user can change, is upgraded without elevation.
   - `Microsoft.PowerShell` is skipped while any pwsh runs: its MSI cannot replace a running pwsh.
   - `Microsoft.WindowsTerminal` is skipped while it runs: its MSIX upgrade would close the terminal the installer runs in.
   - `Anthropic.ClaudeCode` is skipped while winget's copy of `claude` runs (told by its path, as Claude Desktop has the same process name): Windows locks the portable exe, and the failed import would end the run.
@@ -97,7 +97,7 @@ Both scripts:
   - Check for the binary in `RELEASE_BIN_DIR`, not with `command -v`, which also finds apt's older copies.
   - When the archive names it differently, pass that name too (`yq_linux_amd64`).
   - Guard them with `keep_release` (`keep_installed`, or with `--upgrade` `release_is_latest`), so `--upgrade` works and skips a copy that is already the latest.
-- curl calls take `"${CURL_RETRY[@]}"`, except `curl | sh`, where a retry could append to what the shell already read.
+- curl calls take `"${CURL_OPTS[@]}"` (HTTPS only, also after a redirect, and retries), except `curl | sh`, where a retry could append to what the shell already read; it takes only `--proto '=https'`.
 - GitHub API calls go through `github_api` (shell) / `fetch` (Python), which add `GITHUB_TOKEN`/`GH_TOKEN` for `api.github.com` only (`uv self update` gets it as `UV_GITHUB_TOKEN`). Never print or log the token.
   - `github_latest_release` asks for each repo's latest release once per run.
-  - `fetch` retries timeouts, network errors and 408/429/5xx like `CURL_RETRY`, but not 403/404.
+  - `fetch` retries timeouts, network errors and 408/429/5xx like `CURL_OPTS`, but not 403/404.

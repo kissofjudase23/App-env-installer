@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Skip ai,fonts    # leave
 - **Claude Code** is skipped while the `claude` that winget installed runs, because Windows locks its exe. Close every session and run `winget upgrade Anthropic.ClaudeCode`.
 - **GitHub Copilot CLI** is never upgraded: `copilot` updates itself in place, after which winget refuses to replace the "modified" portable package (`winget list` keeps showing the version first installed).
 
-With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell that it is outdated. When there is an update, Windows asks for administrator rights and the update runs in a new window.
+With `-Cloud` (or `make cloud_upgrade`), **gcloud** is upgraded by its own updater, `gcloud components update`, because winget cannot tell that it is outdated. When there is an update, Windows asks for administrator rights and the update runs in a new window. A gcloud that you installed outside Program Files is upgraded without administrator rights.
 
 Without options, it first asks which groups of packages to install ([details](configuration.md#choosing-groups)). Behind a shared office NAT, set a [GitHub API token](configuration.md#github-api-token) to avoid the anonymous rate limit.
 

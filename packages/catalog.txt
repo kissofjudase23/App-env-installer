@@ -84,7 +84,7 @@ Mononoki         | Terminal font with the prompt's icons                | cask:f
 fontconfig       | Registers installed fonts                            | apt:fontconfig
 
 [cloud] Cloud CLIs | optional
-aws              | Amazon Web Services                                  | brew:awscli direct:aws apt:unzip winget:Amazon.AWSCLI
+aws              | Amazon Web Services                                  | brew:awscli direct:aws apt:gpgv apt:unzip winget:Amazon.AWSCLI
 az               | Microsoft Azure                                      | cask:azure-cli apt:azure-cli winget:Microsoft.AzureCLI
 gcloud           | Google Cloud                                         | cask:gcloud-cli apt:google-cloud-cli winget:Google.CloudSDK
 terraform        | Set up cloud resources from config files             | brew:hashicorp/tap/terraform apt:terraform winget:Hashicorp.Terraform

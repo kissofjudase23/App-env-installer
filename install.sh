@@ -69,9 +69,10 @@ NVIM_MIN_VERSION="0.11"
 NVIM_ROOT="/opt/nvim"
 # GitHub-release binaries; ahead of /usr/bin on PATH, so they win over apt's older copies
 RELEASE_BIN_DIR="/usr/local/bin"
-# Transient errors (timeouts, 429, 5xx) only; not for `curl | sh`, where a retry could
-# append a second copy to what the shell already read
-CURL_RETRY=(--retry 3 --connect-timeout 10)
+# HTTPS only, also after a redirect, which curl would otherwise follow to plain HTTP. Retries cover
+# transient errors (timeouts, 429, 5xx) only; not for `curl | sh`, where a retry could append a
+# second copy to what the shell already read
+CURL_OPTS=(--proto '=https' --retry 3 --connect-timeout 10)
 
 ####### Output, arguments and shared helpers #######
 
@@ -677,9 +678,9 @@ function print_changes() {
 function github_api() {
     local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
     if [[ -n "${token}" ]]; then
-        curl "${CURL_RETRY[@]}" -fsSL -H @- "https://api.github.com/$1" <<< "Authorization: Bearer ${token}"
+        curl "${CURL_OPTS[@]}" -fsSL -H @- "https://api.github.com/$1" <<< "Authorization: Bearer ${token}"
     else
-        curl "${CURL_RETRY[@]}" -fsSL "https://api.github.com/$1"
+        curl "${CURL_OPTS[@]}" -fsSL "https://api.github.com/$1"
     fi
 }
 
@@ -714,7 +715,7 @@ function github_release_asset() {
         return 1
     fi
 
-    curl "${CURL_RETRY[@]}" -fsSL -o "${out}" "$(jq -r '.browser_download_url' <<< "${asset}")" || return 1
+    curl "${CURL_OPTS[@]}" -fsSL -o "${out}" "$(jq -r '.browser_download_url' <<< "${asset}")" || return 1
     echo "${digest#sha256:}  ${out}" | sha256sum -c --quiet - || return 1
     RELEASE_TAG="$(jq -r '.tag_name' <<< "${release}")"
 }
@@ -794,7 +795,7 @@ function add_apt_repo() {
         sudo mkdir -p -m 755 "${APT_KEYRING_DIR}"
         # download fully first; a failed curl must not leave a partial keyring behind
         tmp="$(mktemp "${WORK_DIR}/XXXXXX")"
-        curl "${CURL_RETRY[@]}" -fsSL -o "${tmp}" "${key_url}"
+        curl "${CURL_OPTS[@]}" -fsSL -o "${tmp}" "${key_url}"
         sudo install -m 0644 "${tmp}" "${keyring}"
     fi
     echo "deb [arch=$(dpkg --print-architecture) signed-by=${keyring}] ${repo}" |
@@ -817,7 +818,7 @@ function add_claude_apt_repo() {
 # Suite to use from the apt repo at URL $1: this Ubuntu's codename, or APT_SUITE_FALLBACK while
 # the vendor has not published that codename yet (new releases lag behind)
 function apt_suite() {
-    if curl "${CURL_RETRY[@]}" -fsSIL -o /dev/null "$1/dists/${VERSION_CODENAME}/Release"; then
+    if curl "${CURL_OPTS[@]}" -fsSIL -o /dev/null "$1/dists/${VERSION_CODENAME}/Release"; then
         echo "${VERSION_CODENAME}"
     else
         echo "No ${VERSION_CODENAME} suite at $1 yet, using ${APT_SUITE_FALLBACK}" >&2
@@ -876,7 +877,7 @@ function install_uv_for_ubuntu() {
     # common.sh already puts ~/.local/bin on PATH
     if ! command -v uv &> /dev/null; then
         echo "Installing uv to ${HOME}/.local/bin..."
-        curl -LsSf https://astral.sh/uv/install.sh |
+        curl --proto '=https' -LsSf https://astral.sh/uv/install.sh |
             env UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="${HOME}/.local/bin" sh
     elif ((UPGRADE == 1)) && [[ "$(command -v uv)" == "${HOME}/.local/bin/uv" && -f "${receipt}" ]]; then
         # uv reads a GitHub token (rate limit) only from UV_GITHUB_TOKEN
@@ -937,7 +938,7 @@ function install_go_for_ubuntu() {
 
     local arch version tarball sha256 tmp_dir
     # The first line; with pipefail, `| head -n1` can fail when it closes the pipe early
-    version="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/VERSION?m=text')"
+    version="$(curl "${CURL_OPTS[@]}" -fsSL 'https://go.dev/VERSION?m=text')"
     version="${version%%$'\n'*}"
     # local: the version of this go itself, not of a toolchain it would switch to
     if [[ "$(GOTOOLCHAIN=local go env GOVERSION 2> /dev/null || true)" == "${version}" ]]; then
@@ -946,7 +947,7 @@ function install_go_for_ubuntu() {
     fi
     arch="$(ubuntu_arch go)"
     tarball="${version}.linux-${arch}.tar.gz"
-    sha256="$(curl "${CURL_RETRY[@]}" -fsSL 'https://go.dev/dl/?mode=json' |
+    sha256="$(curl "${CURL_OPTS[@]}" -fsSL 'https://go.dev/dl/?mode=json' |
         jq -r --arg f "${tarball}" '.[].files[] | select(.filename == $f) | .sha256')"
     if [ -z "${sha256}" ]; then
         echo "Error: Cannot find checksum for ${tarball}" >&2
@@ -955,7 +956,7 @@ function install_go_for_ubuntu() {
 
     echo "Installing ${version} to ${GO_ROOT}..."
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
-    curl "${CURL_RETRY[@]}" -fsSL -o "${tmp_dir}/${tarball}" "https://go.dev/dl/${tarball}"
+    curl "${CURL_OPTS[@]}" -fsSL -o "${tmp_dir}/${tarball}" "https://go.dev/dl/${tarball}"
     echo "${sha256}  ${tmp_dir}/${tarball}" | sha256sum -c -
     unpack_root "${tmp_dir}/${tarball}" "${GO_ROOT}"
 }
@@ -1024,20 +1025,32 @@ function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
 
+# Succeeds when PGP signature $2 of file $3 is from the armored public key $1
+function verify_signature() {
+    local keyring
+    keyring="$(mktemp "${WORK_DIR}/XXXXXX")"
+    # gpgv reads only binary keys: decode what is between the armor's empty line and its checksum
+    sed -n '/^$/,/^[=-]/{/^[^=-]/p;}' "$1" | base64 -d > "${keyring}"
+    gpgv --keyring "${keyring}" "$2" "$3"
+}
+
 function install_aws_cli_for_ubuntu() {
     # No apt repo; AWS's installer keeps the CLI in AWS_CLI_ROOT and links it into RELEASE_BIN_DIR.
-    # AWS publishes a PGP signature but no checksum, so like the uv installer this relies on HTTPS.
+    # It runs as root, so check its signature first; AWS publishes no checksum.
     if [[ -x "${RELEASE_BIN_DIR}/aws" ]] && keep_installed "AWS CLI"; then
         return
     fi
 
-    local arch tmp_dir
+    local arch tmp_dir zip url
     arch="$(ubuntu_arch rust)"
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
     echo "Installing the latest AWS CLI v2 to ${AWS_CLI_ROOT}..."
-    curl "${CURL_RETRY[@]}" -fsSL -o "${tmp_dir}/awscliv2.zip" \
-        "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip"
-    unzip -q "${tmp_dir}/awscliv2.zip" -d "${tmp_dir}"
+    zip="${tmp_dir}/awscliv2.zip"
+    url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip"
+    curl "${CURL_OPTS[@]}" -fsSL -o "${zip}" "${url}"
+    curl "${CURL_OPTS[@]}" -fsSL -o "${zip}.sig" "${url}.sig"
+    verify_signature packages/aws-cli.asc "${zip}.sig" "${zip}"
+    unzip -q "${zip}" -d "${tmp_dir}"
     # --update replaces an existing install instead of failing on it
     sudo "${tmp_dir}/aws/install" --bin-dir "${RELEASE_BIN_DIR}" --install-dir "${AWS_CLI_ROOT}" --update
 }
@@ -1118,7 +1131,7 @@ function setup_brew() {
     if ! command -v brew &> /dev/null; then
         echo "Homebrew not found, installing..."
         # Not inside the bash call, which would run an empty script when the download fails
-        installer="$(curl "${CURL_RETRY[@]}" -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        installer="$(curl "${CURL_OPTS[@]}" -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
         /bin/bash -c "${installer}"
         load_brew_env
     fi

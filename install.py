@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 
 GITHUB_API = "https://api.github.com/"
 NERD_FONTS_RELEASE_API = f"{GITHUB_API}repos/ryanoasis/nerd-fonts/releases/latest"
-# Like CURL_RETRY in install.sh: retry timeouts, network errors and these statuses
+# Like CURL_OPTS in install.sh: retry timeouts, network errors and these statuses
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 FETCH_ATTEMPTS = 3
 
@@ -89,12 +89,13 @@ def _stub_header(src: Path) -> str:
 
 
 def _ps_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    # PowerShell takes typographic single quotes for ' too, and a Windows path may have them
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", value) + "'"
 
 
-# Vimscript comments start with ", and its single quotes escape like PowerShell's
+# Vimscript comments start with "
 def _vim_stub(src: Path) -> str:
-    path = _ps_quote(src.as_posix())
+    path = "'" + src.as_posix().replace("'", "''") + "'"
     return (
         f'" Managed by App-env-installer; edit {src.as_posix()} instead\n'
         f"execute 'source ' . fnameescape({path})\n"

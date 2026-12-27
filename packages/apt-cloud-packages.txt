@@ -1,6 +1,8 @@
 # Installed only by `install.sh --cloud` on Ubuntu, from the vendors' apt repos that install.sh adds.
-# The AWS CLI has no apt repo: install.sh runs its official installer, which needs unzip.
+# The AWS CLI has no apt repo: install.sh runs its official installer, which needs unzip, after
+# gpgv has checked its signature.
 azure-cli
 google-cloud-cli
+gpgv
 terraform
 unzip
