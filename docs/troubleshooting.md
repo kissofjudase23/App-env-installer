@@ -32,6 +32,8 @@ Most dotfiles in `$HOME` are symlinks into this repo, so an installer that appen
 
 `install.sh` switches the login shell with `sudo chsh`, right after installing zsh in the first step, so a password prompt comes early (on Ubuntu it reuses the sudo credentials of the apt step). It runs only when your login shell differs from the first `zsh` on `PATH`; on macOS that is Homebrew's zsh, so a login shell of `/bin/zsh` is switched too.
 
+On Ubuntu, `chsh` cannot change an account that is not in `/etc/passwd`, such as one from LDAP or Active Directory. `install.sh` then says so and goes on; have the login shell changed where the account is managed.
+
 ## tmux still opens bash after the switch to zsh
 
 `tmux.conf` starts panes with `$SHELL`, which keeps the old login shell until you log in again, and a running tmux server keeps the environment it started with. Log out and back in (a new ssh session is enough), stop the old server with `tmux kill-server`, then start tmux again.
@@ -64,7 +66,7 @@ To skip the wait, run `winget settings` and make winget always download directly
 
 ## Windows: `install.ps1 -Upgrade` fails while replacing a font
 
-A newer Nerd Fonts release is replaced in `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts`, and Windows keeps fonts open while an application uses them. Close Windows Terminal (run the upgrade from Windows PowerShell or `cmd`) and re-run it.
+A newer Nerd Fonts release is replaced in `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts`, and Windows keeps fonts open while an application uses them. The installed fonts stay as they are. Close Windows Terminal (run the upgrade from Windows PowerShell or `cmd`) and re-run it.
 
 ## Text copied in tmux does not reach the clipboard
 

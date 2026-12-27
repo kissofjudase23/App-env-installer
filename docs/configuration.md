@@ -174,7 +174,7 @@ A plain re-run only installs what is missing; `--upgrade` (`-Upgrade` on Windows
 | --- | --- | --- |
 | Brewfile packages (macOS) | Installs missing ones | Runs `brew update`, then upgrades outdated ones, except Copilot CLI, which updates itself, and [apps you installed by hand](macos.md#apps-you-installed-by-hand) |
 | apt packages (Ubuntu) | `apt-get update`, then installs missing ones | Also upgrades the listed ones |
-| winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7 and Windows Terminal ([why](windows.md#installation)) |
+| winget packages (Windows) | Installs missing ones | Also upgrades installed ones, except GitHub Copilot CLI and, while they run, PowerShell 7, Windows Terminal and Claude Code ([why](windows.md#installation)) |
 | uv (Ubuntu) | Installs it if missing | `uv self update` (only the copy the uv installer put in `~/.local/bin`) |
 | fzf, eza, delta, starship, yq, lazygit, actionlint, Copilot CLI, Neovim (Ubuntu) | Installs eza, delta, starship, yq, lazygit, actionlint and Copilot CLI when missing from `/usr/local/bin` (an older copy elsewhere, e.g. from apt, does not count), and fzf and Neovim when the copy on `PATH` is missing or older than 0.63 / 0.11 | Installs the latest GitHub release of each, unless the installed copy's `--version` already reports it |
 | Go in `/usr/local/go` (Ubuntu) | Installs it if `go` is missing or older than 1.21 | Same, because projects get newer Go versions through `GOTOOLCHAIN`; `make go_upgrade` ([below](#upgrading-only-go-or-only-the-cloud-clis)) replaces it with the latest release |

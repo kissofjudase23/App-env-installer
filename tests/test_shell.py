@@ -953,6 +953,34 @@ def test_load_env_finds_what_earlier_runs_installed_on_ubuntu(home):
     assert result.stdout.splitlines() == [str(uv), "/usr/local/go/bin"], result.stderr
 
 
+def test_load_brew_env_sets_the_prefix_when_brew_is_on_path(home):
+    # brew shellenv prints nothing when PATH already starts with brew's directories
+    prefix = next(
+        (p for p in ("/opt/homebrew", "/usr/local") if Path(p, "bin/brew").exists()), None
+    )
+    if prefix is None:
+        pytest.skip("brew is not installed")
+    env = {"PATH": f"{prefix}/bin:{prefix}/sbin:/usr/bin:/bin"}
+    script = 'source "$1"; load_brew_env; echo "${HOMEBREW_PREFIX:-}"'
+    result = run_install_sh(script, home, env=env)
+    assert result.stdout == f"{prefix}\n", result.stderr
+
+
+def test_setup_brew_stops_when_the_installer_cannot_be_downloaded(tmp_path, home):
+    script = """
+source "$1"
+PATH="$2"
+load_brew_env() { :; }
+curl() { echo "curl $*" >&2; return 22; }
+setup_brew
+echo "went on"
+"""
+    result = run_install_sh(script, home, tool_path(tmp_path))
+    assert result.returncode == 22
+    assert result.stdout == "Homebrew not found, installing...\n"
+    assert f"curl {CURL_RETRY} -fsSL https://raw.githubusercontent.com/Homebrew/" in result.stderr
+
+
 def test_wait_go_tools_prints_the_log_and_names_the_step_on_failure(home, uv_stub):
     script = GO_TOOLS_SCRIPT + 'run_steps "start_go_tools|Start" "wait_go_tools|Wait"\n'
     result = run_install_sh(script, home, uv_stub, env={"GO_TOOLS_FAIL": "1"})
@@ -1125,6 +1153,8 @@ def test_install_pkgs_for_darwin_replaces_the_claude_code_cask(home, args):
     result = run_install_sh(DARWIN_PKGS_SCRIPT, home, "install_pkgs_for_darwin", *args, env=env)
     replaced = [
         "Replacing the claude-code cask with claude-code@latest...",
+        # first, so a failed download does not leave the machine without claude
+        "brew fetch --cask claude-code@latest",
         "brew uninstall --cask claude-code",
     ]
     assert result.stdout.splitlines() == [*([] if args else replaced), BUNDLE], result.stderr
@@ -1159,19 +1189,24 @@ def apt_packages(name: str = "apt-packages.txt") -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("args", "token", "expected_uv"),
+    ("args", "token", "receipt", "expected_uv"),
     [
-        ([], None, ["uv found, skip install"]),
-        (["--upgrade"], None, ["Updating uv...", "token= uv self update"]),
-        (["--upgrade"], "t0k", ["Updating uv...", "token=t0k uv self update"]),
+        ([], None, True, ["uv found, skip install"]),
+        (["--upgrade"], None, True, ["Updating uv...", "token= uv self update"]),
+        (["--upgrade"], "t0k", True, ["Updating uv...", "token=t0k uv self update"]),
+        # pipx and pip install --user put uv there too, and that one refuses to update itself
+        (["--upgrade"], None, False, ["uv found, skip install"]),
     ],
-    ids=["install", "upgrade", "upgrade-token"],
+    ids=["install", "upgrade", "upgrade-token", "upgrade-pipx"],
 )
-def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, expected_uv):
+def test_install_pkgs_for_ubuntu_upgrades_only_with_flag(home, args, token, receipt, expected_uv):
     uv = home / ".local/bin/uv"
     uv.parent.mkdir(parents=True)
     uv.write_text('#!/bin/sh\necho "token=${UV_GITHUB_TOKEN:-} uv $*"\n')
     uv.chmod(0o755)
+    if receipt:
+        (home / ".config/uv").mkdir(parents=True)
+        (home / ".config/uv/uv-receipt.json").write_text("{}")
     env = {"GH_TOKEN": token} if token else None
 
     result = run_install_sh(UBUNTU_PKGS_SCRIPT, home, "install_pkgs_for_ubuntu", *args, env=env)
@@ -1250,6 +1285,8 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
 # The source line goes through `sudo tee > /dev/null`, so the stubs report on stderr
 ADD_APT_REPO_SCRIPT = """
 source "$1"
+APT_KEYRING_DIR="$2"
+UPGRADE="$3"
 WORK_DIR=/nonexistent
 mktemp() { echo /tmp/key; }
 curl() { echo "curl $*" >&2; }
@@ -1260,14 +1297,27 @@ add_apt_repo app-env-installer-test app-env-installer-test.asc https://example.c
 """
 
 
-def test_add_apt_repo_installs_key_then_writes_source(home):
-    keyring = "/etc/apt/keyrings/app-env-installer-test.asc"
-    result = run_install_sh(ADD_APT_REPO_SCRIPT, home)
+@pytest.mark.parametrize(
+    ("installed", "upgrade", "downloads"),
+    # vendors replace their keys, so --upgrade gets the current one
+    [(False, 0, True), (True, 0, False), (True, 1, True)],
+    ids=["missing", "installed", "upgrade"],
+)
+def test_add_apt_repo_installs_key_then_writes_source(
+    tmp_path, home, installed, upgrade, downloads
+):
+    keyring = tmp_path / "app-env-installer-test.asc"
+    if installed:
+        keyring.write_text("key")
+    result = run_install_sh(ADD_APT_REPO_SCRIPT, home, str(tmp_path), str(upgrade))
     assert result.returncode == 0
-    assert result.stderr.splitlines() == [
-        "sudo mkdir -p -m 755 /etc/apt/keyrings",
-        "curl --retry 3 --connect-timeout 10 -fsSL -o /tmp/key https://example.com/key",
+    key = [
+        f"sudo mkdir -p -m 755 {tmp_path}",
+        f"curl {CURL_RETRY} -fsSL -o /tmp/key https://example.com/key",
         f"sudo install -m 0644 /tmp/key {keyring}",
+    ]
+    assert result.stderr.splitlines() == [
+        *(key if downloads else []),
         "sudo tee /etc/apt/sources.list.d/app-env-installer-test.list",
         f"deb [arch=arm64 signed-by={keyring}] https://example.com/apt stable main",
     ]
@@ -1418,16 +1468,91 @@ def test_install_go_for_ubuntu(tmp_path, home, go_version, digest, args, outcome
         assert result.returncode == 0, result.stderr
         assert lines[0] == "Installing go1.99.1 to /nonexistent/go..."
         assert lines[1].endswith(f"/{GO_TARBALL}: OK")
-        assert lines[2] == "sudo rm -rf /nonexistent/go"
+        assert lines[2:4] == [
+            "sudo rm -rf /nonexistent/go.new",
+            "sudo mkdir -p -m 755 /nonexistent/go.new",
+        ]
         assert re.fullmatch(
-            rf"sudo tar -C /nonexistent -xzf /\S+/{re.escape(GO_TARBALL)}", lines[3]
+            r"sudo tar -C /nonexistent/go.new --strip-components=1 --no-same-owner"
+            rf" -xzf /\S+/{re.escape(GO_TARBALL)}",
+            lines[4],
         )
+        assert lines[5:] == [
+            "sudo rm -rf /nonexistent/go",
+            "sudo mv /nonexistent/go.new /nonexistent/go",
+        ]
     else:
         assert result.returncode != 0
         # nothing replaces /usr/local/go unless the tarball is verified
         assert not any(line.startswith("sudo") for line in lines)
         if outcome == "no-checksum":
             assert f"Error: Cannot find checksum for {GO_TARBALL}" in result.stderr
+
+
+def make_tarball(path: Path, files: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("complete", [True, False], ids=["complete", "cut-short"])
+def test_unpack_root_never_leaves_a_partial_directory(tmp_path, home, complete):
+    tarball = tmp_path / "go.tar.gz"
+    make_tarball(tarball, {"go/bin/go": b"new", "go/src/fmt.go": os.urandom(100_000)})
+    if not complete:
+        tarball.write_bytes(tarball.read_bytes()[:50_000])
+    root = tmp_path / "root"
+    for path in (root / "bin/go", root / "old", tmp_path / "root.new/left-by-an-interrupted-run"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("old")
+
+    script = 'source "$1"; sudo() { "$@"; }; unpack_root "$2" "$3"'
+    result = run_install_sh(script, home, str(tarball), str(root))
+
+    files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    if complete:
+        assert result.returncode == 0, result.stderr
+        assert files == ["bin/go", "src/fmt.go"]
+        assert not (tmp_path / "root.new").exists()
+    else:
+        assert result.returncode != 0
+        assert files == ["bin/go", "old"]
+        assert (root / "bin/go").read_text() == "old"
+
+
+NEOVIM_SCRIPT = """
+source "$1"
+PATH="$2"
+NVIM_ROOT="$3"
+RELEASE_BIN_DIR="$4"
+github_latest_tag() { echo v9.9.9; }
+sudo() { echo "sudo $*"; "$@"; }
+install_neovim_for_ubuntu
+"""
+
+
+def test_install_neovim_links_a_copy_that_an_interrupted_run_left_unlinked(tmp_path, home):
+    path = tool_path(tmp_path, "sort", "head", "ln")
+    root, release_bin = tmp_path / "nvim", tmp_path / "release-bin"
+    (root / "bin").mkdir(parents=True)
+    release_bin.mkdir()
+    (root / "bin/nvim").write_text("#!/bin/sh\necho NVIM v9.9.9\n")
+    (root / "bin/nvim").chmod(0o755)
+    args = [path, str(root), str(release_bin)]
+
+    result = run_install_sh(NEOVIM_SCRIPT, home, *args)
+    assert result.stdout.splitlines() == [
+        f"nvim 9.9.9 {LATEST}",
+        f"sudo ln -sf {root}/bin/nvim {release_bin}/nvim",
+    ], result.stderr
+    assert (release_bin / "nvim").resolve() == (root / "bin/nvim").resolve()
+
+    # already linked: no sudo
+    result = run_install_sh(NEOVIM_SCRIPT, home, *args)
+    assert result.stdout.splitlines() == [f"nvim 9.9.9 {LATEST}"], result.stderr
 
 
 # github_release_asset copies the tarball $2 in place of the download; sudo echoes
@@ -1450,11 +1575,7 @@ install_github_binary o/tool '^tool-.*\\.tar\\.gz$' "$@"
 def test_install_github_binary_picks_the_binary_by_name(tmp_path, home, args, source):
     # Like many release archives, the top directory has the tool's name too; find lists it first
     tarball = tmp_path / "tool.tar.gz"
-    with tarfile.open(tarball, "w:gz") as tar:
-        for name, data in {"tool/doc/tool.1": b"", f"tool/{source}": b"x"}.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+    make_tarball(tarball, {"tool/doc/tool.1": b"", f"tool/{source}": b"x"})
     result = run_install_sh(INSTALL_BINARY_SCRIPT, home, str(tarball), *args)
     lines = result.stdout.splitlines()
     assert lines[0] == "Installing tool v1.0.0 to /usr/local/bin...", result.stderr
@@ -1900,6 +2021,15 @@ def test_main_shows_the_packages_before_the_steps(tmp_path, home, args):
         assert rest[changes : changes + 3] == ["", "    Installed (1):", "      fd 10.5.2"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="only macOS still has bash 3.2")
+def test_main_prints_no_errors_under_the_bash_of_macos(tmp_path, home):
+    # its ERR trap also fires for a $(...) that fails inside an if
+    path = tool_path(tmp_path, "cat", "dirname", "mktemp", "rm")
+    env = {"PATH": f"/bin:{os.environ['PATH']}"}
+    result = run_install_sh(MAIN_SCRIPT, home, path, "--list", env=env)
+    assert (result.returncode, result.stderr) == (0, "")
+
+
 SKIPPED_APPS = """
     Skipped, because these apps were installed by hand, not by Homebrew:
 {apps}
@@ -2006,27 +2136,39 @@ def test_login_shell(home, os_name, shell):
 CHSH_SCRIPT = """
 source "$1"
 current="$2"
+local_account="$3"
 grep() { return 0; }
 id() { echo alice; }
+uname() { echo Linux; }
+getent() { [[ "$*" == "-s files passwd alice" && -n "${local_account}" ]]; }
 login_shell() { echo "${current}"; }
 sudo() { echo "sudo $*"; }
 change_default_shell_to_zsh
 """
 
 
-@pytest.mark.parametrize("current", ["zsh", "/bin/bash"])
-def test_change_default_shell_to_zsh(home, current):
+@pytest.mark.parametrize(
+    ("current", "local_account"),
+    [("zsh", True), ("/bin/bash", True), ("/bin/bash", False)],
+    ids=["already", "change", "directory-account"],
+)
+def test_change_default_shell_to_zsh(home, current, local_account):
     zsh = shutil.which("zsh")
     if zsh is None:
         pytest.skip("zsh is not installed")
     current = zsh if current == "zsh" else current
-    result = run_install_sh(CHSH_SCRIPT, home, current)
-    expected = (
-        [f"Default shell is already {zsh}, skip chsh"]
-        if current == zsh
-        else [f"Changing default shell to {zsh}...", f"sudo chsh -s {zsh} alice"]
-    )
-    assert result.stdout.splitlines() == expected, result.stderr
+    result = run_install_sh(CHSH_SCRIPT, home, current, "yes" if local_account else "")
+    if current == zsh:
+        expected = [f"Default shell is already {zsh}, skip chsh"]
+    elif local_account:
+        expected = [f"Changing default shell to {zsh}...", f"sudo chsh -s {zsh} alice"]
+    else:
+        # chsh would fail, and end the run
+        expected = [
+            "alice is not in /etc/passwd (LDAP, AD, ...), skip chsh; "
+            f"have its login shell set to {zsh} where the account is managed"
+        ]
+    assert (result.returncode, result.stdout.splitlines()) == (0, expected), result.stderr
 
 
 STEPS_SCRIPT = """

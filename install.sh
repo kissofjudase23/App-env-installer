@@ -57,6 +57,8 @@ UBUNTU_MIN_VERSION="24.04"
 OS_RELEASE="/etc/os-release"
 # Suite for vendor apt repos that have not published this Ubuntu's codename yet
 APT_SUITE_FALLBACK="noble"
+# The signing keys of those repos; tests point it at a fixture
+APT_KEYRING_DIR="/etc/apt/keyrings"
 AWS_CLI_ROOT="/usr/local/aws-cli"
 # Where casks put their apps; tests point it at a fixture
 APPS_DIR="/Applications"
@@ -524,7 +526,9 @@ function show_packages() {
 function print_skipped_apps() {
     local i app version lines=""
     for ((i = 0; i < ${#ITEM_NAMES[@]}; i++)); do
-        if wanted "${ITEM_SOURCES[i]}" && app="$(app_by_hand "${ITEM_SOURCES[i]}")"; then
+        # || true: bash 3.2 (macOS) runs the ERR trap for a failing $(...) even inside an if
+        if wanted "${ITEM_SOURCES[i]}" && app="$(app_by_hand "${ITEM_SOURCES[i]}" || true)" &&
+            [[ -n "${app}" ]]; then
             version="${ITEM_VERSIONS[i]#-}"
             lines+="$(printf '      %-24s  %s' "${ITEM_NAMES[i]}${version:+ ${version}}" "${app}")"$'\n'
         fi
@@ -782,11 +786,12 @@ function ubuntu_arch() {
 }
 
 # Write /etc/apt/sources.list.d/$1.list for repo "$4" (URL, suite, components), signed by the
-# key at URL $3, kept as /etc/apt/keyrings/$2 (.asc for armored keys, which apt reads as they are)
+# key at URL $3, kept as $2 in APT_KEYRING_DIR (.asc for armored keys, which apt reads as they are)
 function add_apt_repo() {
-    local name="$1" keyring="/etc/apt/keyrings/$2" key_url="$3" repo="$4" tmp
-    if [ ! -f "${keyring}" ]; then
-        sudo mkdir -p -m 755 /etc/apt/keyrings
+    local name="$1" keyring="${APT_KEYRING_DIR}/$2" key_url="$3" repo="$4" tmp
+    # --upgrade: vendors replace their keys now and then
+    if [[ ! -f "${keyring}" ]] || ((UPGRADE == 1)); then
+        sudo mkdir -p -m 755 "${APT_KEYRING_DIR}"
         # download fully first; a failed curl must not leave a partial keyring behind
         tmp="$(mktemp "${WORK_DIR}/XXXXXX")"
         curl "${CURL_RETRY[@]}" -fsSL -o "${tmp}" "${key_url}"
@@ -865,13 +870,15 @@ function install_pkgs_for_ubuntu() {
 }
 
 function install_uv_for_ubuntu() {
+    # Written by the uv installer; pipx and pip put uv in ~/.local/bin too, but cannot self update
+    local receipt="${XDG_CONFIG_HOME:-${HOME}/.config}/uv/uv-receipt.json"
     # Never let the uv installer edit rc files (they may be symlinks into this repo);
     # common.sh already puts ~/.local/bin on PATH
     if ! command -v uv &> /dev/null; then
         echo "Installing uv to ${HOME}/.local/bin..."
         curl -LsSf https://astral.sh/uv/install.sh |
             env UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="${HOME}/.local/bin" sh
-    elif ((UPGRADE == 1)) && [[ "$(command -v uv)" == "${HOME}/.local/bin/uv" ]]; then
+    elif ((UPGRADE == 1)) && [[ "$(command -v uv)" == "${HOME}/.local/bin/uv" && -f "${receipt}" ]]; then
         # uv reads a GitHub token (rate limit) only from UV_GITHUB_TOKEN
         local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
         echo "Updating uv..."
@@ -900,6 +907,17 @@ function link_debian_renamed_tools() {
             echo "${src} not found, skip link"
         fi
     done
+}
+
+# Replace directory $2 with the one that tar.gz $1 holds. Unpacked next to it and renamed at the end,
+# so an interrupted run leaves nothing that looks installed. Root would keep the archive's owner, which
+# may be the uid of another user here
+function unpack_root() {
+    sudo rm -rf "$2.new"
+    sudo mkdir -p -m 755 "$2.new"
+    sudo tar -C "$2.new" --strip-components=1 --no-same-owner -xzf "$1"
+    sudo rm -rf "$2"
+    sudo mv "$2.new" "$2"
 }
 
 function go_is_recent_enough() {
@@ -939,8 +957,7 @@ function install_go_for_ubuntu() {
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
     curl "${CURL_RETRY[@]}" -fsSL -o "${tmp_dir}/${tarball}" "https://go.dev/dl/${tarball}"
     echo "${sha256}  ${tmp_dir}/${tarball}" | sha256sum -c -
-    sudo rm -rf "${GO_ROOT}"
-    sudo tar -C "$(dirname "${GO_ROOT}")" -xzf "${tmp_dir}/${tarball}"
+    unpack_root "${tmp_dir}/${tarball}" "${GO_ROOT}"
 }
 
 function install_release_tools_for_ubuntu() {
@@ -972,19 +989,21 @@ function install_neovim_for_ubuntu() {
     # 24.04's apt has 0.9 (26.04: 0.11); the vimrc's native LSP setup needs 0.11
     local current tmp_dir arch
     current="$(version_of nvim || echo 0)"
-    if keep_min_version Neovim "${current}" "${NVIM_MIN_VERSION}" ||
-        release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
+    if keep_min_version Neovim "${current}" "${NVIM_MIN_VERSION}"; then
         return
     fi
 
-    arch="$(ubuntu_arch nvim)"
-    tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
-    github_release_asset neovim/neovim "^nvim-linux-${arch}\\.tar\\.gz$" "${tmp_dir}/nvim.tar.gz"
-    echo "Installing Neovim ${RELEASE_TAG} to ${NVIM_ROOT}..."
-    sudo rm -rf "${NVIM_ROOT}"
-    sudo mkdir -p "${NVIM_ROOT}"
-    sudo tar -C "${NVIM_ROOT}" --strip-components=1 -xzf "${tmp_dir}/nvim.tar.gz"
-    sudo ln -sf "${NVIM_ROOT}/bin/nvim" "${RELEASE_BIN_DIR}/nvim"
+    if ! release_is_latest neovim/neovim "${NVIM_ROOT}/bin/nvim"; then
+        arch="$(ubuntu_arch nvim)"
+        tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
+        github_release_asset neovim/neovim "^nvim-linux-${arch}\\.tar\\.gz$" "${tmp_dir}/nvim.tar.gz"
+        echo "Installing Neovim ${RELEASE_TAG} to ${NVIM_ROOT}..."
+        unpack_root "${tmp_dir}/nvim.tar.gz" "${NVIM_ROOT}"
+    fi
+    # Also for the latest release: an earlier run may have been interrupted right before this
+    if [[ ! "${RELEASE_BIN_DIR}/nvim" -ef "${NVIM_ROOT}/bin/nvim" ]]; then
+        sudo ln -sf "${NVIM_ROOT}/bin/nvim" "${RELEASE_BIN_DIR}/nvim"
+    fi
 }
 
 function add_cloud_apt_repos() {
@@ -1030,6 +1049,8 @@ function load_brew_env() {
     for brew_bin in /opt/homebrew/bin/brew /usr/local/bin/brew; do
         if [ -x "${brew_bin}" ]; then
             eval "$("${brew_bin}" shellenv)"
+            # shellenv prints nothing when PATH already starts with brew's directories
+            export HOMEBREW_PREFIX="${HOMEBREW_PREFIX:-${brew_bin%/bin/brew}}"
             return
         fi
     done
@@ -1091,11 +1112,14 @@ function setup_brew() {
     if ((BREW_READY == 1)); then
         return
     fi
+    local installer
     # brew may be installed but not on PATH yet (e.g. /opt/homebrew on a fresh shell)
     load_brew_env
     if ! command -v brew &> /dev/null; then
         echo "Homebrew not found, installing..."
-        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        # Not inside the bash call, which would run an empty script when the download fails
+        installer="$(curl "${CURL_RETRY[@]}" -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        /bin/bash -c "${installer}"
         load_brew_env
     fi
 
@@ -1118,6 +1142,8 @@ function install_pkgs_for_darwin() {
     # claude-code@latest conflicts with the claude-code cask that an older Brewfile installed
     if wanted cask:claude-code@latest && brew list --cask claude-code &> /dev/null; then
         echo "Replacing the claude-code cask with claude-code@latest..."
+        # First, so a failed download does not leave the machine without claude
+        brew fetch --cask claude-code@latest
         brew uninstall --cask claude-code
     fi
     wanted_brews others | brew_bundle
@@ -1218,20 +1244,25 @@ function login_shell() {
 }
 
 function change_default_shell_to_zsh() {
-    local zsh_path
+    local zsh_path user
     zsh_path="$(command -v zsh)"
+    user="$(id -un)"
 
     if ! grep -qxF "${zsh_path}" /etc/shells; then
         echo "Adding ${zsh_path} to /etc/shells..."
         echo "${zsh_path}" | sudo tee -a /etc/shells > /dev/null
     fi
 
-    if [ "$(login_shell)" != "${zsh_path}" ]; then
+    if [ "$(login_shell)" == "${zsh_path}" ]; then
+        echo "Default shell is already ${zsh_path}, skip chsh"
+    elif [[ "$(uname -s)" != Darwin ]] && ! getent -s files passwd "${user}" > /dev/null; then
+        # chsh fails for these, as it only edits that file
+        echo "${user} is not in /etc/passwd (LDAP, AD, ...), skip chsh;" \
+            "have its login shell set to ${zsh_path} where the account is managed"
+    else
         echo "Changing default shell to ${zsh_path}..."
         # Unlike plain chsh, sudo asks for no password while it has one cached
-        sudo chsh -s "${zsh_path}" "$(id -un)"
-    else
-        echo "Default shell is already ${zsh_path}, skip chsh"
+        sudo chsh -s "${zsh_path}" "${user}"
     fi
 }
 
