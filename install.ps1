@@ -614,8 +614,15 @@ function Install-WingetPackage {
     Invoke-WingetImport @($Ids | Where-Object { $skip -notcontains $_ })
 }
 
-# Upgrade gcloud with its own updater, which cannot replace the Python it runs on, so it gets Google's
-# copy of that; it also needs admin rights, because winget installs gcloud into Program Files
+# Where only administrators can change files; $env:ProgramFiles is up to the user
+function Get-ProgramFilesDir {
+    'ProgramFiles', 'ProgramFilesX86' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ }
+}
+
+# Upgrade gcloud with its own updater, which cannot replace the Python it runs on, so it gets a copy of
+# that. A gcloud in Program Files, where winget installs it, needs admin rights for this. What then runs
+# as administrator must not be open to changes by other programs of the user, so the elevated process
+# makes the copy itself, in Program Files too, and a gcloud from elsewhere is not elevated.
 function Invoke-GcloudUpdate {
     $gcloud = Get-Command gcloud.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
     if (-not $gcloud) {
@@ -628,22 +635,46 @@ function Invoke-GcloudUpdate {
         Write-Host 'skip: gcloud is up to date'
         return
     }
-    $oldTmpDir = $env:TMPDIR
-    # TMPDIR is where the copy goes, so removing this directory removes nothing else
-    $env:TMPDIR = Join-Path ([IO.Path]::GetTempPath()) "app-env-installer-gcloud-$PID"
-    $null = New-Item $env:TMPDIR -ItemType Directory
-    try {
-        $python = Invoke-Native gcloud.cmd @('components', 'copy-bundled-python')
-        $update = "set `"CLOUDSDK_PYTHON=$python`"&& `"$gcloud`" components update --quiet"
-        Write-Host "Upgrading $($outdated -join ', ') in a new window; approve the administrator prompt"
-        $process = Start-Process $env:ComSpec -ArgumentList "/c `"$update`"" -Verb RunAs -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-            throw "'gcloud components update' failed with exit code $($process.ExitCode); " +
-                "see the newest file under $env:APPDATA\gcloud\logs"
-        }
-    } finally {
-        Remove-Item $env:TMPDIR -Recurse -Force -ErrorAction SilentlyContinue
-        $env:TMPDIR = $oldTmpDir
+    $gcloud = [IO.Path]::GetFullPath($gcloud)
+    $python = Join-Path (Split-Path (Split-Path $gcloud)) 'platform\bundledpython'
+    if (-not (Test-Path $python)) {
+        Write-Host "skip: $gcloud has no Python of its own; run: gcloud components update"
+        return
+    }
+    $parent = Get-ProgramFilesDir |
+        Where-Object { $gcloud.StartsWith($_ + [IO.Path]::DirectorySeparatorChar, 'OrdinalIgnoreCase') } |
+        Select-Object -First 1
+    $elevate = @{}
+    $prompt = ''
+    if ($parent) {
+        $elevate.Verb = 'RunAs'
+        $prompt = '; approve the administrator prompt'
+    } else {
+        $parent = [IO.Path]::GetTempPath()
+    }
+    $copy = Join-Path $parent "app-env-installer-gcloud-$PID"
+    $system = [Environment]::SystemDirectory
+    # The user's own values of these would make gcloud.cmd run other code
+    $unset = 'CLOUDSDK_ROOT_DIR', 'CLOUDSDK_PYTHON_ARGS', 'CLOUDSDK_PYTHON_SITEPACKAGES', 'VIRTUAL_ENV',
+        'PYTHONPATH', 'updated' | ForEach-Object { "set `"$_=`"" }
+    $update = @(
+        "`"$system\xcopy.exe`" /e /i /q /y `"$python`" `"$copy`""
+        "call `"$gcloud`" components update --quiet"
+        'set "updated=1"'
+    ) -join '&& '
+    $script = @(
+        $unset
+        "set `"ComSpec=$system\cmd.exe`""
+        "set `"CLOUDSDK_PYTHON=$copy\python.exe`""
+        $update
+        "rd /s /q `"$copy`""
+        'if defined updated (exit 0) else (exit 1)'
+    ) -join '& '
+    Write-Host "Upgrading $($outdated -join ', ') in a new window$prompt"
+    # /d: without the user's AutoRun commands
+    $process = Start-Process "$system\cmd.exe" -ArgumentList "/d /c `"$script`"" -Wait -PassThru @elevate
+    if ($process.ExitCode -ne 0) {
+        throw "'gcloud components update' failed; see the newest file under $env:APPDATA\gcloud\logs"
     }
 }
 

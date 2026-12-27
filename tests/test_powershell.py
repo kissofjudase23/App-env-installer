@@ -1061,69 +1061,111 @@ def test_install_ps1_steps_leave_out_what_has_nothing_to_do(home, flags, expecte
     assert run_install_steps(home, flags) == expected
 
 
-# gcloud and the elevated process are stubs; like gcloud, the stub puts its Python "copy" in TMPDIR
+# gcloud's list of components is a stub, and so is Program Files
 GCLOUD_SCRIPT = """
 . '{install}'
-$env:TMPDIR = $HOME
-$env:ComSpec = 'cmd.exe'
-function Invoke-Native($Command, $Arguments) {{
-    if ($Arguments -contains 'list') {{ return @({outdated}) }}
-    $script:copy = $env:TMPDIR
-    New-Item (Join-Path $copy 'python.exe') -ItemType File | Select-Object -ExpandProperty FullName
-}}
+function Invoke-Native {{ @({outdated}) }}
+function Get-ProgramFilesDir {{ {program_files} }}
+"""
+# So is the process that upgrades it
+GCLOUD_PROCESS = """
 function Start-Process($FilePath, $ArgumentList, $Verb, [switch] $Wait, [switch] $PassThru) {{
-    Write-Host "$FilePath $ArgumentList | $Verb $Wait | $(Test-Path (Join-Path $copy 'python.exe'))"
+    Write-Host "$(Split-Path $FilePath -Leaf) $ArgumentList | $Verb $Wait"
     [pscustomobject]@{{ ExitCode = {code} }}
 }}
-$copy = $null
-try {{ Invoke-GcloudUpdate 6>&1 }} catch {{ "error: $_" }}
-"restored=$($env:TMPDIR -eq $HOME), copy=$copy, left behind=$($copy -and (Test-Path $copy))"
 """
+UPDATE_GCLOUD = 'try { Invoke-GcloudUpdate 6>&1 } catch { "error: $_" }'
+GCLOUD_FAILED = "error: 'gcloud components update' failed; see the newest file under "
 
 
 @pytest.fixture
-def gcloud_dir(tmp_path):
+def gcloud(tmp_path):
     # with a space, like Program Files
-    path = tmp_path / "Cloud SDK"
-    path.mkdir()
-    (path / "gcloud.cmd").touch(mode=0o755)
-    return path
+    sdk = tmp_path / "Program Files/Cloud SDK"
+    (sdk / "platform/bundledpython/Lib").mkdir(parents=True)
+    (sdk / "platform/bundledpython/python.exe").touch()
+    (sdk / "bin").mkdir()
+    (sdk / "bin/gcloud.cmd").touch(mode=0o755)
+    return sdk / "bin/gcloud.cmd"
 
 
-@pytest.mark.parametrize(
-    ("on_path", "message"),
-    [(False, "skip: gcloud is not on PATH"), (True, "skip: gcloud is up to date")],
-    ids=["missing", "up-to-date"],
-)
-def test_install_ps1_leaves_gcloud_alone(home, gcloud_dir, on_path, message):
-    # No administrator prompt when there is nothing to upgrade
-    script = GCLOUD_SCRIPT.format(install=INSTALL_PS1, outdated="", code=0)
-    result = run_pwsh(script, home, path=str(gcloud_dir) if on_path else "")
-    assert result.stdout.splitlines() == [
-        message,
-        "restored=True, copy=, left behind=False",
-    ], result.stderr
-
-
-@pytest.mark.parametrize("code", [0, 3], ids=["ok", "failed"])
-def test_install_ps1_upgrades_outdated_gcloud_as_administrator(home, gcloud_dir, code):
-    script = GCLOUD_SCRIPT.format(install=INSTALL_PS1, outdated="'core', 'bq'", code=code)
-    result = run_pwsh(script, home, path=str(gcloud_dir))
-    prompt, start, *error, end = result.stdout.splitlines()
-    assert prompt.startswith("Upgrading core, bq in a new window"), result.stderr
-    copy = re.fullmatch(
-        r"restored=True, copy=(.*app-env-installer-gcloud-\d+), left behind=False", end
+def run_gcloud_update(
+    home, gcloud, *, outdated="'core', 'bq'", program_files="", code=0, path=None
+) -> list[str]:
+    script = GCLOUD_SCRIPT.format(
+        install=INSTALL_PS1, outdated=outdated, program_files=program_files
     )
-    assert copy, result.stdout
-    # runs on the copy of gcloud's Python, never on the one that the update replaces
-    python = f"{copy[1]}{os.sep}python.exe"
-    gcloud = gcloud_dir / "gcloud.cmd"
-    command = f'set "CLOUDSDK_PYTHON={python}"&& "{gcloud}" components update --quiet'
-    assert start == f'cmd.exe /c "{command}" | RunAs True | True'
-    if code == 0:
-        assert error == []
-    else:
-        assert error[0].startswith("error: 'gcloud components update' failed with exit code 3")
+    script += GCLOUD_PROCESS.format(code=code) + UPDATE_GCLOUD
+    result = run_pwsh(script, home, path=str(gcloud.parent) if path is None else path)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def test_install_ps1_leaves_gcloud_alone(home, gcloud):
+    # No administrator prompt when there is nothing to upgrade
+    assert run_gcloud_update(home, gcloud, path="") == ["skip: gcloud is not on PATH"]
+    assert run_gcloud_update(home, gcloud, outdated="") == ["skip: gcloud is up to date"]
+
+    shutil.rmtree(gcloud.parent.parent / "platform")
+    [line] = run_gcloud_update(home, gcloud)
+    assert line == f"skip: {gcloud} has no Python of its own; run: gcloud components update"
+
+
+@pytest.mark.parametrize("code", [0, 1], ids=["ok", "failed"])
+def test_install_ps1_upgrades_gcloud_in_program_files_as_administrator(home, gcloud, code):
+    program_files = gcloud.parent.parent.parent
+    dirs = f"'{program_files.parent / 'other'}', '{program_files}'"
+    prompt, start, *error = run_gcloud_update(home, gcloud, program_files=dirs, code=code)
+    assert prompt == "Upgrading core, bq in a new window; approve the administrator prompt"
+    # Nothing that the user can change may run as administrator: neither a copy of Python in the
+    # temporary directory, nor what the user's variables point to
+    copy = re.search(r'"CLOUDSDK_PYTHON=(.+?)\\python\.exe"', start)
+    assert copy, start
+    assert Path(copy[1]).parent == program_files
+    assert re.fullmatch(r"app-env-installer-gcloud-\d+", Path(copy[1]).name)
+    python = gcloud.parent.parent / "platform/bundledpython"
+    before, copying, update, *after = start.split("&& ")
+    assert before.startswith('cmd.exe /d /c "set "CLOUDSDK_ROOT_DIR="& set ')
+    assert before.endswith(f'xcopy.exe" /e /i /q /y "{python}" "{copy[1]}"')
+    assert copying == f'call "{gcloud}" components update --quiet'
+    assert update == (
+        f'set "updated=1"& rd /s /q "{copy[1]}"& if defined updated (exit 0) else (exit 1)"'
+        " | RunAs True"
+    )
+    assert after == []
+    assert [line.startswith(GCLOUD_FAILED) for line in error] == [True] * code
+
+
+def test_install_ps1_never_elevates_a_gcloud_outside_program_files(home, gcloud):
+    # The user could change this one, e.g. from Google's installer without admin rights. The first
+    # directory only starts like the one that gcloud is in
+    dirs = f"'{str(gcloud.parent.parent.parent)[:-1]}', '{home}'"
+    prompt, start = run_gcloud_update(home, gcloud, program_files=dirs)
+    assert prompt == "Upgrading core, bq in a new window"
+    assert start.endswith(" |  True")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
+@pytest.mark.parametrize("code", [0, 3], ids=["ok", "failed"])
+def test_install_ps1_runs_the_gcloud_update_on_a_copy_of_its_python(home, gcloud, code):
+    # The real cmd.exe and xcopy; gcloud writes down what it runs with
+    gcloud.write_text(
+        "@echo off\n"
+        'if not exist "%CLOUDSDK_PYTHON%" exit /b 9\n'
+        '>"%~dp0log" echo %*,%CLOUDSDK_PYTHON%,%CLOUDSDK_ROOT_DIR%,%PYTHONPATH%,%updated%\n'
+        f"exit /b {code}\n"
+    )
+    script = GCLOUD_SCRIPT.format(install=INSTALL_PS1, outdated="'core'", program_files="")
+    env = "$env:PYTHONPATH = $env:CLOUDSDK_ROOT_DIR = $env:updated = 'the-user'\n"
+    result = run_pwsh(script + env + UPDATE_GCLOUD, home, path=str(gcloud.parent))
+    prompt, *error = result.stdout.splitlines()
+    assert prompt == "Upgrading core in a new window", result.stderr
+    assert [line.startswith(GCLOUD_FAILED) for line in error] == [True] * bool(code)
+    args, python, *unset = (gcloud.parent / "log").read_text().strip().split(",")
+    assert (args, unset) == ("components update --quiet", ["", "", ""])
+    copy = Path(python).parent
+    assert copy.name.startswith("app-env-installer-gcloud-")
+    assert not copy.exists()
 
 
 # Start-Process is replaced by a stub that writes the build's output to its log files and returns
