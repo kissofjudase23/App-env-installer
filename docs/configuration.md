@@ -159,7 +159,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Upgrade -Cloud    # or: 
 | OS | Where they come from |
 | --- | --- |
 | macOS | [packages/Brewfile.cloud](../packages/Brewfile.cloud); `terraform` from HashiCorp's `hashicorp/tap`, since homebrew/core no longer ships it |
-| Ubuntu | [packages/apt-cloud-packages.txt](../packages/apt-cloud-packages.txt), from the Microsoft (`az`), Google (`gcloud`) and HashiCorp (`terraform`) apt repos; while a vendor has not published the running Ubuntu release yet, `install.sh` uses its `noble` (24.04) suite. `aws` comes from AWS's official installer, into `/usr/local/aws-cli` (linked as `/usr/local/bin/aws`) |
+| Ubuntu | [packages/apt-cloud-packages.txt](../packages/apt-cloud-packages.txt), from the Microsoft (`az`), Google (`gcloud`) and HashiCorp (`terraform`) apt repos; while a vendor has not published the running Ubuntu release yet, `install.sh` uses its `noble` (24.04) suite. `aws` comes from AWS's official installer, into `/usr/local/aws-cli` (linked as `/usr/local/bin/aws`), after a check of its PGP signature |
 | Windows | [packages/winget-cloud-packages.json](../packages/winget-cloud-packages.json) |
 
 The flag counts for one run: a later `--upgrade` (`-Upgrade`) without `--cloud` (`-Cloud`) leaves the cloud CLIs as they are, unless you chose `cloud` in the [menu](#choosing-groups), which is remembered. `make cloud_upgrade` upgrades only them ([details](#upgrading-only-go-or-only-the-cloud-clis)). Tab completion and the starship Terraform segment work whenever the tools are on `PATH`, however they were installed ([cli-tools.md](cli-tools.md#cloud-clis)).

@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -1273,8 +1274,8 @@ def test_install_cloud_pkgs_for_ubuntu(home, args):
     result = run_install_sh(UBUNTU_CLOUD_PKGS_SCRIPT, home, *args)
 
     packages = apt_packages("apt-cloud-packages.txt")
-    # install_aws_cli_for_ubuntu runs right after and unzips the AWS installer
-    assert "unzip" in packages
+    # install_aws_cli_for_ubuntu runs right after, and checks and unzips the AWS installer
+    assert {"gpgv", "unzip"} <= set(packages)
     flags = "-y" if args else "-y --no-upgrade"
     azure = "https://packages.microsoft.com/repos/azure-cli"
     hashicorp = "https://apt.releases.hashicorp.com"
@@ -1364,11 +1365,18 @@ WORK_DIR=/nonexistent
 ubuntu_arch() { echo aarch64; }
 mktemp() { echo "${WORK_DIR}"; }
 curl() { echo "curl ${*: -1}"; }
+verify_signature() { echo "verify $*"; return "${VERIFY_STATUS:-0}"; }
 unzip() { echo "unzip $*"; }
 sudo() { echo "sudo $*"; }
 parse_args "$@"
 install_aws_cli_for_ubuntu
 """
+AWS_CLI_CHECK = [
+    "Installing the latest AWS CLI v2 to /usr/local/aws-cli...",
+    "curl https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip",
+    "curl https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip.sig",
+    "verify packages/aws-cli.asc /nonexistent/awscliv2.zip.sig /nonexistent/awscliv2.zip",
+]
 
 
 @pytest.mark.parametrize(
@@ -1385,8 +1393,7 @@ def test_install_aws_cli_for_ubuntu(tmp_path, home, installed, args, installs):
     result = run_install_sh(AWS_CLI_SCRIPT, home, str(release_bin), *args)
     expected = (
         [
-            "Installing the latest AWS CLI v2 to /usr/local/aws-cli...",
-            "curl https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip",
+            *AWS_CLI_CHECK,
             "unzip -q /nonexistent/awscliv2.zip -d /nonexistent",
             f"sudo /nonexistent/aws/install --bin-dir {release_bin}"
             " --install-dir /usr/local/aws-cli --update",
@@ -1395,6 +1402,57 @@ def test_install_aws_cli_for_ubuntu(tmp_path, home, installed, args, installs):
         else [f"AWS CLI {KEEP}"]
     )
     assert result.stdout.splitlines() == expected, result.stderr
+
+
+def test_install_aws_cli_stops_at_a_bad_signature(tmp_path, home):
+    result = run_install_sh(AWS_CLI_SCRIPT, home, str(tmp_path), env={"VERIFY_STATUS": "1"})
+    assert (result.returncode, result.stdout.splitlines()) == (1, AWS_CLI_CHECK), result.stderr
+
+
+def test_aws_cli_key_is_the_one_aws_documents():
+    armor = (ROOT / "packages/aws-cli.asc").read_text().split("\n\n", 1)[1].split("\n=")[0]
+    key = base64.b64decode(armor)
+    # The fingerprint is the SHA-1 of the first packet: 0x99, its length in two bytes and the key
+    assert key[0] == 0x99
+    fingerprint = hashlib.sha1(key[: 3 + int.from_bytes(key[1:3])]).hexdigest()
+    assert fingerprint.upper() == "FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
+
+
+# A key made for this test, whose expiry date was in 2020, and its signature of "signed\n"
+TEST_KEY = """\
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+xjMEXgvhABYJKwYBBAHaRw8BAQdAdXV8zYgge44DX+VC29tqvAb20WIWiyCLLR/D
+EGC0G9vNB2V4cGlyZWTCigQTFgoAMgUCXgvhAAIbAwUJAeEzgAILCQIVCgIWAAIe
+ARYhBGjL8BVll7qGDU/bObeNgCD0GxbLAAoJELeNgCD0GxbLpj8A/0I8aDwNorRd
+mmr4f/HRyfU6HH+MwQtOejoLwmQjSpXLAP4vY5cOy0htnripTn4QXpYw8eytQ3WN
+g1ygd//OIpvXAA==
+=Tiay
+-----END PGP PUBLIC KEY BLOCK-----
+"""
+TEST_SIGNATURE = (
+    "wnUEABYKAB0FAmsxBIgWIQRoy/AVZZe6hg1P2zm3jYAg9BsWywAKCRC3jYAg9BsWyxvSAP94vwDEXhVi"
+    "VjzHXrRdLz/EPt3h5dVSrIHH0DpuOtMRQQD+NKIVMjh5yUyXBMaeL24SNBMb/CNopFrPAqJ9kY0Jig8="
+)
+
+
+@pytest.mark.skipif(shutil.which("gpgv") is None, reason="gpgv is not installed")
+@pytest.mark.parametrize(
+    ("ours", "data", "accepted"),
+    # good although the key has expired, as packages/aws-cli.asc will once AWS extends its key again
+    [(True, "signed\n", True), (True, "changed\n", False), (False, "signed\n", False)],
+    ids=["good", "changed", "other-key"],
+)
+def test_verify_signature(tmp_path, home, ours, data, accepted):
+    key, signature, signed = (tmp_path / name for name in ("key.asc", "data.sig", "data"))
+    key.write_text(TEST_KEY if ours else (ROOT / "packages/aws-cli.asc").read_text())
+    signature.write_bytes(base64.b64decode(TEST_SIGNATURE))
+    signed.write_text(data)
+    script = 'source "$1"; WORK_DIR="$2"; verify_signature "$3" "$4" "$5"; echo accepted'
+    paths = (str(path) for path in (tmp_path, key, signature, signed))
+    result = run_install_sh(script, home, *paths)
+    assert (result.returncode == 0) is accepted, result.stderr
+    assert result.stdout == ("accepted\n" if accepted else "")
 
 
 # go reports version $3 when $3 is set, else it is missing (PATH holds only tools $2); curl

@@ -1025,20 +1025,32 @@ function install_cloud_pkgs_for_ubuntu() {
     apt_install packages/apt-cloud-packages.txt
 }
 
+# Succeeds when PGP signature $2 of file $3 is from the armored public key $1
+function verify_signature() {
+    local keyring
+    keyring="$(mktemp "${WORK_DIR}/XXXXXX")"
+    # gpgv reads only binary keys: decode what is between the armor's empty line and its checksum
+    sed -n '/^$/,/^[=-]/{/^[^=-]/p;}' "$1" | base64 -d > "${keyring}"
+    gpgv --keyring "${keyring}" "$2" "$3"
+}
+
 function install_aws_cli_for_ubuntu() {
     # No apt repo; AWS's installer keeps the CLI in AWS_CLI_ROOT and links it into RELEASE_BIN_DIR.
-    # AWS publishes a PGP signature but no checksum, so like the uv installer this relies on HTTPS.
+    # It runs as root, so check its signature first; AWS publishes no checksum.
     if [[ -x "${RELEASE_BIN_DIR}/aws" ]] && keep_installed "AWS CLI"; then
         return
     fi
 
-    local arch tmp_dir
+    local arch tmp_dir zip url
     arch="$(ubuntu_arch rust)"
     tmp_dir="$(mktemp -d "${WORK_DIR}/XXXXXX")"
     echo "Installing the latest AWS CLI v2 to ${AWS_CLI_ROOT}..."
-    curl "${CURL_OPTS[@]}" -fsSL -o "${tmp_dir}/awscliv2.zip" \
-        "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip"
-    unzip -q "${tmp_dir}/awscliv2.zip" -d "${tmp_dir}"
+    zip="${tmp_dir}/awscliv2.zip"
+    url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip"
+    curl "${CURL_OPTS[@]}" -fsSL -o "${zip}" "${url}"
+    curl "${CURL_OPTS[@]}" -fsSL -o "${zip}.sig" "${url}.sig"
+    verify_signature packages/aws-cli.asc "${zip}.sig" "${zip}"
+    unzip -q "${zip}" -d "${tmp_dir}"
     # --update replaces an existing install instead of failing on it
     sudo "${tmp_dir}/aws/install" --bin-dir "${RELEASE_BIN_DIR}" --install-dir "${AWS_CLI_ROOT}" --update
 }

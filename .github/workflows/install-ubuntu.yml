@@ -13,6 +13,7 @@ on:
       - packages/catalog.txt
       - packages/apt-packages.txt
       - packages/apt-cloud-packages.txt
+      - packages/aws-cli.asc
       - config.yaml
       - Makefile
       - .python-version
