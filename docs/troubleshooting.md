@@ -64,7 +64,7 @@ To skip the wait, run `winget settings` and make winget always download directly
 
 ## Windows: `install.ps1 -Upgrade` fails while replacing a font
 
-A newer Nerd Fonts release is replaced in `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts`, and Windows keeps fonts open while an application uses them. Close Windows Terminal (run the upgrade from Windows PowerShell or `cmd`) and re-run it.
+A newer Nerd Fonts release is replaced in `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts`, and Windows keeps fonts open while an application uses them. The installed fonts stay as they are. Close Windows Terminal (run the upgrade from Windows PowerShell or `cmd`) and re-run it.
 
 ## Text copied in tmux does not reach the clipboard
 

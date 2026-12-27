@@ -155,13 +155,15 @@ def test_link_dotfiles_backs_up_existing_file(tmp_path, home):
 
 
 @requires_symlinks
-def test_link_dotfiles_replaces_stale_symlink_without_backup(tmp_path, home):
+def test_link_dotfiles_replaces_stale_symlink_without_backup(tmp_path, home, capsys):
     (home / ".tigrc").symlink_to(tmp_path / "elsewhere")
     dotfiles = [{"name": "tigrc", "src": "assets/tig/tigrc", "dst": ".tigrc"}]
     make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
 
     assert (home / ".tigrc").resolve() == TIGRC.resolve()
     assert backups(home, ".tigrc") == []
+    # nothing else records where the old link pointed
+    assert re.search(r"^replace .+: it linked to .+elsewhere$", capsys.readouterr().out, re.M)
 
 
 @requires_symlinks
@@ -307,6 +309,26 @@ def test_link_dotfiles_reraises_other_symlink_errors(tmp_path, home, monkeypatch
         make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
 
 
+@requires_symlinks
+@pytest.mark.parametrize("old", ["link", "file"])
+def test_link_dotfiles_failed_link_keeps_the_old_dotfile(tmp_path, home, monkeypatch, old):
+    if old == "link":
+        (home / ".tigrc").symlink_to(tmp_path / "elsewhere")
+    else:
+        (home / ".tigrc").write_text("mine")
+    before = snapshot(home)
+
+    def symlink_to(self, target):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(install.Path, "symlink_to", symlink_to)
+    dotfiles = [{"src": "assets/tig/tigrc", "dst": ".tigrc"}]
+    with pytest.raises(OSError, match="no space left"):
+        make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
+
+    assert snapshot(home) == before
+
+
 def test_link_dotfiles_without_entries_for_this_os(tmp_path, home, capsys):
     dotfiles = [{"src": "assets/tig/tigrc", "dst": ".tigrc", "os": ["linux"]}]
     make_installer(tmp_path, home, dotfiles=dotfiles).link_dotfiles()
@@ -337,6 +359,16 @@ def test_ensure_gitconfig_local_keeps_existing(tmp_path, home):
     (home / ".gitconfig.local").write_text("custom")
     installer.ensure_gitconfig_local()
     assert (home / ".gitconfig.local").read_text() == "custom"
+
+
+@requires_symlinks
+def test_ensure_gitconfig_local_keeps_dangling_symlink(tmp_path, home):
+    # e.g. a link to a volume that is not mounted
+    (home / ".gitconfig.local").symlink_to(tmp_path / "unmounted/gitconfig")
+    make_installer(tmp_path, home).ensure_gitconfig_local()
+
+    assert (home / ".gitconfig.local").is_symlink()
+    assert not (tmp_path / "unmounted").exists()
 
 
 def load_config(tmp_path: Path, config) -> install.ConfigMgr:
@@ -371,8 +403,10 @@ def test_config_defaults_missing_lists_to_empty(tmp_path):
         ),
         ({"dotfiles": [{**GITCONFIG_STUB, "os": ["beos"]}]}, "os must be a non-empty list"),
         ({"dotfiles": [{**GITCONFIG_STUB, "os": []}]}, "os must be a non-empty list"),
+        ({"dotfiles": [{**GITCONFIG_STUB, "os": [["linux"]]}]}, "os must be a non-empty list"),
         ({"dotfiles": [{**GITCONFIG_STUB, "base": "desktop"}]}, "base must be one of"),
         ({"dotfiles": [{**GITCONFIG_STUB, "stub": "zshrc"}]}, "stub must be a dotfile"),
+        ({"dotfiles": [{**GITCONFIG_STUB, "stub": ["vim"]}]}, "stub must be a dotfile"),
         ({"dotfiles": [{**GITCONFIG_STUB, "depth": 1}]}, "depth must be a git_repos entry's"),
         ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": 0}]}, "depth"),
         ({"git_repos": [{"src": "https://example.com/r.git", "dst": "r", "depth": "1"}]}, "depth"),
@@ -551,8 +585,14 @@ def test_clone_git_repos_clones_shallow_with_depth(tmp_path, home, commands):
     ]
 
 
-def test_clone_skips_existing_repo(tmp_path, home, commands):
-    (home / "repo/.git").mkdir(parents=True)
+@pytest.mark.parametrize("kind", ["directory", "file"])
+def test_clone_skips_existing_repo(tmp_path, home, commands, kind):
+    (home / "repo").mkdir()
+    if kind == "directory":
+        (home / "repo/.git").mkdir()
+    else:
+        # a submodule or a worktree
+        (home / "repo/.git").write_text("gitdir: ../elsewhere")
     git_repos = [{"name": "repo", "src": "https://example.com/repo.git", "dst": "repo"}]
     make_installer(tmp_path, home, git_repos=git_repos).clone_git_repos()
 
@@ -591,6 +631,8 @@ def test_go_bin_dir_asks_go_env(tmp_path, monkeypatch, stdout, expected):
 
     def run(cmd, **kwargs):
         calls.append(cmd)
+        # go prints UTF-8, also on Windows, where the default is the ANSI code page
+        assert kwargs["encoding"] == "utf-8"
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
 
     monkeypatch.setattr(install.subprocess, "run", run)
@@ -978,6 +1020,9 @@ def test_run_steps_names_the_failed_step(capsys):
         ({"GITHUB_TOKEN": "t1k", "GH_TOKEN": "t0k"}, install.NERD_FONTS_RELEASE_API, "Bearer t1k"),
         ({"GH_TOKEN": "t0k"}, "https://github.com/o/r/releases/download/v1/a.tar.xz", None),
         ({}, install.NERD_FONTS_RELEASE_API, None),
+        # read from a CRLF file
+        ({"GH_TOKEN": "t0k\r\n"}, install.NERD_FONTS_RELEASE_API, "Bearer t0k"),
+        ({"GITHUB_TOKEN": "\n", "GH_TOKEN": "t0k"}, install.NERD_FONTS_RELEASE_API, "Bearer t0k"),
     ],
 )
 def test_fetch_sends_token_only_to_github_api(monkeypatch, env, url, auth):
@@ -998,6 +1043,25 @@ def test_fetch_sends_token_only_to_github_api(monkeypatch, env, url, auth):
     assert req.get_header("Authorization") == auth
     # never forwarded to a redirect target
     assert "Authorization" not in req.headers
+
+
+@pytest.mark.parametrize(
+    "token", ["s3cret\ns3cret", "\u201cs3cret\u201d"], ids=["newline", "quotes"]
+)
+def test_malformed_token_is_not_printed(monkeypatch, token):
+    # http.client checks headers only once connected, so do its check here
+    def urlopen(req, timeout):
+        connection = http.client.HTTPSConnection("api.github.com")
+        connection.putrequest("GET", "/")
+        connection.putheader("Authorization", req.get_header("Authorization"))
+
+    monkeypatch.setattr(install.urllib.request, "urlopen", urlopen)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", token)
+
+    with pytest.raises(install.InstallerError, match="GITHUB_TOKEN") as error:
+        install.Installer._nerd_font_assets()
+    assert "s3cret" not in str(error.value)
 
 
 def http_error(code: int) -> urllib.error.HTTPError:
@@ -1078,6 +1142,7 @@ def nerd_fonts_release(monkeypatch):
 
     monkeypatch.setattr(install, "fetch", fetch)
     monkeypatch.setattr(install.subprocess, "run", lambda cmd, **_: commands.append(cmd))
+    monkeypatch.setattr(install.shutil, "which", lambda name: f"/usr/bin/{name}")
     return archives, fetched, commands
 
 
@@ -1092,6 +1157,53 @@ def test_install_fonts_extracts_ttf_only(tmp_path, home, nerd_fonts_release):
     assert (font_dir / "Meslo/.release").read_text() == "v0.0.0\n"
     assert sorted(p.name for p in font_dir.iterdir()) == ["Meslo"]
     assert commands == [["fc-cache", "-f", str(font_dir)]]
+
+
+def test_install_fonts_without_fc_cache(tmp_path, home, nerd_fonts_release, monkeypatch, capsys):
+    archives, _, commands = nerd_fonts_release
+    archives["Meslo.tar.xz"] = make_font_archive({"A.ttf": b"font"})
+    monkeypatch.setattr(install.shutil, "which", lambda _: None)
+
+    make_installer(tmp_path, home, system="Linux", nerd_fonts=["Meslo"]).install_fonts()
+
+    assert (home / ".local/share/fonts/NerdFonts/Meslo/A.ttf").is_file()
+    assert commands == []
+    assert "fc-cache not found" in capsys.readouterr().err
+
+
+def test_install_fonts_rejects_archive_without_ttf(tmp_path, home, nerd_fonts_release):
+    archives, _, _ = nerd_fonts_release
+    archives["Hasklig.tar.xz"] = make_font_archive({"A.otf": b"font"})
+
+    with pytest.raises(install.InstallerError, match="no .ttf files"):
+        make_installer(tmp_path, home, system="Linux", nerd_fonts=["Hasklig"]).install_fonts()
+    assert list((home / ".local/share/fonts/NerdFonts").iterdir()) == []
+
+
+def test_install_fonts_locked_font_keeps_the_old_release(
+    tmp_path, home, nerd_fonts_release, monkeypatch
+):
+    archives, _, _ = nerd_fonts_release
+    archives["Meslo.tar.xz"] = make_font_archive({"New.ttf": b"font"})
+    font_dir = home / ".local/share/fonts/NerdFonts/Meslo"
+    font_dir.mkdir(parents=True)
+    (font_dir / "Old.ttf").write_bytes(b"font")
+    (font_dir / ".release").write_text("v-old\n")
+    before = snapshot(home)
+    rename = Path.rename
+
+    # Windows refuses to rename a directory while a file in it is open
+    def locked(self, target):
+        if self == font_dir:
+            raise PermissionError("in use")
+        return rename(self, target)
+
+    monkeypatch.setattr(install.Path, "rename", locked)
+    installer = make_installer(tmp_path, home, upgrade=True, system="Linux", nerd_fonts=["Meslo"])
+    with pytest.raises(PermissionError, match="in use"):
+        installer.install_fonts()
+
+    assert snapshot(home) == before
 
 
 def test_install_fonts_registers_windows_fonts(tmp_path, home, nerd_fonts_release, monkeypatch):
@@ -1116,14 +1228,18 @@ def test_install_fonts_failed_registration_is_retried(
     def fail(ttf):
         raise OSError("registry unavailable")
 
+    installer = make_installer(tmp_path, home, system="Windows", nerd_fonts=["Meslo"])
     monkeypatch.setattr(install, "register_windows_font", fail)
-
     with pytest.raises(OSError):
-        make_installer(tmp_path, home, system="Windows", nerd_fonts=["Meslo"]).install_fonts()
+        installer.install_fonts()
 
-    # .release is written last; without it the next --upgrade retries the font
+    registered: list[Path] = []
+    monkeypatch.setattr(install, "register_windows_font", registered.append)
+    installer.install_fonts()
+
     font_dir = home / "AppData/Local/Microsoft/Windows/Fonts/NerdFonts/Meslo"
-    assert not (font_dir / ".release").exists()
+    assert registered == [font_dir / "A.ttf"]
+    assert (font_dir / ".release").is_file()
 
 
 def test_install_fonts_skips_wsl(tmp_path, home, nerd_fonts_release, monkeypatch):
@@ -1140,11 +1256,32 @@ def test_install_fonts_skips_installed(tmp_path, home, nerd_fonts_release):
     font = home / ".local/share/fonts/NerdFonts/Meslo/A.ttf"
     font.parent.mkdir(parents=True)
     font.write_bytes(b"font")
+    (font.parent / ".release").write_text("v-old\n")
 
     make_installer(tmp_path, home, system="Linux", nerd_fonts=["Meslo"]).install_fonts()
 
     assert fetched == []
     assert commands == []
+
+
+@pytest.mark.parametrize("upgrade", [False, True], ids=["install", "upgrade"])
+@pytest.mark.parametrize("left", ["A.ttf", ".release"])
+def test_install_fonts_completes_a_partial_install(
+    tmp_path, home, nerd_fonts_release, left, upgrade
+):
+    archives, _, _ = nerd_fonts_release
+    archives["Meslo.tar.xz"] = make_font_archive({"A.ttf": b"font"})
+    font_dir = home / ".local/share/fonts/NerdFonts/Meslo"
+    font_dir.mkdir(parents=True)
+    (font_dir / left).write_text("v0.0.0\n")
+
+    installer = make_installer(
+        tmp_path, home, upgrade=upgrade, system="Linux", nerd_fonts=["Meslo"]
+    )
+    installer.install_fonts()
+
+    assert (font_dir / "A.ttf").read_bytes() == b"font"
+    assert (font_dir / ".release").read_text() == "v0.0.0\n"
 
 
 @pytest.mark.parametrize(("release", "reinstalled"), [("v0.0.0", False), ("v-old", True)])

@@ -67,14 +67,14 @@ Both scripts:
 - Loading the config raises `InstallerError` for unknown top-level or entry keys, a missing dotfile `src`, a `dst` outside its base, a bad `os`/`base`/`stub`/`depth`, the same `(base, dst)` for overlapping `os`, or a `go_tools` entry without `@version`.
 - `link_dotfiles`:
   - Symlinks `assets/*` into `$HOME` (macOS/Linux). Entries with `stub` (Windows) get a small file that includes the repo file (`STUBS`: gitconfig `[include]`, PowerShell dot-source, Vimscript `source`), so no symlink privilege is needed.
-  - Skips correct links/stubs and replaces other symlinks. Anything else, including an outdated stub, is backed up to `<dst>.bak.<YYYYmmddHHMMSS>`, which `--dry-run` reports too.
+  - Skips correct links/stubs and replaces other symlinks, printing where they pointed. Anything else, including an outdated stub, is backed up to `<dst>.bak.<YYYYmmddHHMMSS>`, which `--dry-run` reports too. The new link or stub is created under a temporary name first, so a failure leaves the old dotfile in place.
   - `base: documents` resolves the Windows Documents known folder (`windows_documents`, follows OneDrive redirection); `base: local_app_data` is `%LOCALAPPDATA%`.
 - `ensure_gitconfig_local` – creates a commented placeholder `~/.gitconfig.local` (never overwrites).
 - `install_fonts` – the `nerd_fonts` archives of the latest ryanoasis/nerd-fonts release (sha256 digest checked, `.ttf` only):
   - Linux: `~/.local/share/fonts/NerdFonts/<name>`, then `fc-cache` (skipped on WSL).
   - Windows: `%LOCALAPPDATA%\Microsoft\Windows\Fonts\NerdFonts\<name>`, registered under HKCU (`register_windows_font`; values of files a newer release dropped are removed).
   - macOS fonts come from `packages/Brewfile`.
-  - Installed fonts are skipped; with `--upgrade`, a font is replaced only when its `.release` file (`FONT_RELEASE_FILE`) differs from the latest release tag.
+  - Installed fonts are skipped; with `--upgrade`, a font is replaced only when its `.release` file (`FONT_RELEASE_FILE`) differs from the latest release tag. That file is written last, so a font without it (or without any `.ttf`) counts as not installed (`font_release`).
 - `clone_git_repos` – skips when `dst/.git` exists; `depth: N` (git_repos only) clones shallow with `--depth N --shallow-submodules`.
 - `install_go_tools` – `go install` of each `go_tools` entry whose binary (`go_tool_binary`) is missing from the Go bin dir; skips with a warning if `go` is missing.
   - The bin dir (`go_bin_dir`) comes from `go env GOBIN GOPATH`, which also sees `go env -w`, or from environment variables when `go` is missing.

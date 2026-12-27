@@ -36,10 +36,12 @@ FETCH_ATTEMPTS = 3
 WINDOWS_FONTS_KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
 # Known folder API follows OneDrive/GPO redirection, unlike ~/Documents
 FOLDERID_DOCUMENTS = uuid.UUID("FDD39AD0-238F-46AF-ADB4-6C85480369C7")
+# Return the path even if the folder is missing or on an offline share: most actions never use it
+KF_FLAG_DONT_VERIFY = 0x4000
 # winerror when creating a symlink without Developer Mode or admin rights
 ERROR_PRIVILEGE_NOT_HELD = 1314
 
-# Records the nerd-fonts release tag a font dir came from, so --upgrade skips current fonts
+# Records the nerd-fonts release tag a font dir came from, once the font is completely set up
 FONT_RELEASE_FILE = ".release"
 
 # A go_tools version that names one exact release; any other query (latest, a branch) needs go list
@@ -114,12 +116,15 @@ def go_tool_binary(pkg: str, system: str) -> str:
     return f"{name}.exe" if system == SupportedSystems.WINDOWS else name
 
 
+def run_captured(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    # go prints UTF-8; the default on Windows is the ANSI code page, which breaks non-ASCII paths
+    return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", **kwargs)
+
+
 def go_bin_dir(go: str | None, home: Path) -> Path:
     # go env also sees `go env -w` settings, which never reach the environment
     if go is not None:
-        result = subprocess.run(
-            [go, "env", "GOBIN", "GOPATH"], capture_output=True, text=True, check=True
-        )
+        result = run_captured([go, "env", "GOBIN", "GOPATH"], check=True)
         gobin, gopath = ([*result.stdout.splitlines(), "", ""])[:2]
     else:
         gobin, gopath = os.environ.get("GOBIN", ""), os.environ.get("GOPATH", "")
@@ -138,7 +143,7 @@ def go_version_tuple(version: str) -> tuple[int, int, int] | None:
 
 def go_build_info(go: str, binary: Path) -> tuple[str, str, str] | None:
     """(Go version, main module path, module version) that built binary, from `go version -m`."""
-    result = subprocess.run([go, "version", "-m", str(binary)], capture_output=True, text=True)
+    result = run_captured([go, "version", "-m", str(binary)])
     lines = result.stdout.splitlines()
     if result.returncode != 0 or not lines:
         return None
@@ -157,10 +162,8 @@ def resolve_go_modules(go: str, queries: list[str]) -> dict[str, str]:
         return {}
     # outside any module or workspace, so nothing around the cwd changes the answer
     with tempfile.TemporaryDirectory() as cwd:
-        result = subprocess.run(
+        result = run_captured(
             [go, "list", "-m", "-f", "{{.Path}} {{.Version}}", *queries],
-            capture_output=True,
-            text=True,
             cwd=cwd,
             env={**os.environ, "GOWORK": "off"},
         )
@@ -183,9 +186,9 @@ def run_parallel(cmds: list[list[str]], *, dry_run: bool) -> None:
     if dry_run or not cmds:
         return
 
-    def timed(cmd: list[str]) -> tuple[subprocess.CompletedProcess, float]:
+    def timed(cmd: list[str]) -> tuple[subprocess.CompletedProcess[str], float]:
         start = time.monotonic()
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = run_captured(cmd)
         return result, time.monotonic() - start
 
     failed = []
@@ -205,11 +208,20 @@ def run_parallel(cmds: list[list[str]], *, dry_run: bool) -> None:
         raise InstallerError(f"{len(failed)} of {len(cmds)} commands failed: {', '.join(failed)}")
 
 
+def github_token() -> str:
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if token := os.environ.get(name, "").strip():
+            # http.client's error for a header it cannot send would print the token
+            if not re.fullmatch(r"[!-~]+", token):
+                raise InstallerError(f"{name} contains characters that no GitHub token has")
+            return token
+    return ""
+
+
 def fetch(url: str) -> bytes:
     req = urllib.request.Request(url)
     # A token lifts GitHub's anonymous rate limit; unredirected so downloads never receive it
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token and url.startswith(GITHUB_API):
+    if url.startswith(GITHUB_API) and (token := github_token()):
         req.add_unredirected_header("Authorization", f"Bearer {token}")
 
     def read() -> bytes:
@@ -241,18 +253,38 @@ def font_asset(assets: dict[str, tuple[str, str]], name: str) -> tuple[str, str]
 
 def extract_fonts(archive: bytes, dst: Path) -> None:
     # Extract into a sibling temp dir first so a failed run never looks installed
-    tmp = dst.with_name(f".{dst.name}.tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
+    tmp, old = (dst.with_name(f".{dst.name}.{suffix}") for suffix in ("tmp", "old"))
+    for leftover in (tmp, old):
+        shutil.rmtree(leftover, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:xz") as tar:
             members = [m for m in tar.getmembers() if m.isfile() and m.name.endswith(".ttf")]
+            if not members:
+                raise InstallerError(f"no .ttf files in the nerd-fonts archive of {dst.name}")
             tar.extractall(tmp, members=members, filter="data")
+        # Windows refuses to move a font that is in use; deleting would first remove the others
+        if dst.exists():
+            dst.rename(old)
+        try:
+            tmp.rename(dst)
+        except OSError:
+            if old.exists():
+                old.rename(dst)
+            raise
     except tarfile.TarError as e:
-        shutil.rmtree(tmp)
         raise InstallerError(f"cannot extract fonts to {dst}: {e}") from e
-    shutil.rmtree(dst, ignore_errors=True)
-    tmp.rename(dst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def font_release(dst: Path) -> str:
+    """The nerd-fonts tag installed in dst; empty if the font is missing or only partly set up."""
+    release_file = dst / FONT_RELEASE_FILE
+    if not release_file.is_file() or not any(dst.glob("*.ttf")):
+        return ""
+    return release_file.read_text("utf-8").strip()
 
 
 def is_wsl() -> bool:
@@ -265,7 +297,9 @@ def windows_documents() -> Path:
     guid = (ctypes.c_byte * 16).from_buffer_copy(FOLDERID_DOCUMENTS.bytes_le)
     path = ctypes.c_void_p()
     shell32 = ctypes.windll.shell32
-    hresult = shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path))
+    hresult = shell32.SHGetKnownFolderPath(
+        ctypes.byref(guid), KF_FLAG_DONT_VERIFY, None, ctypes.byref(path)
+    )
     try:
         if hresult != 0:
             raise InstallerError(f"cannot resolve the Documents folder (HRESULT {hresult:#x})")
@@ -343,12 +377,14 @@ class ConfigMgr:
                     fail(f"{key} dst must be a path inside $HOME: {entry['dst']!r}")
 
                 systems = entry.get("os", sorted(OS_NAMES))
-                if not (isinstance(systems, list) and systems and set(systems) <= OS_NAMES):
-                    fail(f"{key} os must be a non-empty list of {sorted(OS_NAMES)}: {entry}")
+                # lists, not sets: a nested YAML list is not hashable
+                names = sorted(OS_NAMES)
+                if not (isinstance(systems, list) and systems and all(s in names for s in systems)):
+                    fail(f"{key} os must be a non-empty list of {names}: {entry}")
                 base = entry.get("base", "home")
                 if base not in BASES:
                     fail(f"{key} base must be one of {list(BASES)}: {entry}")
-                if "stub" in entry and (key != "dotfiles" or entry["stub"] not in STUBS):
+                if "stub" in entry and (key != "dotfiles" or entry["stub"] not in list(STUBS)):
                     fail(f"stub must be a dotfile with one of {sorted(STUBS)}: {entry}")
                 depth = entry.get("depth", 1)
                 # bool is an int too
@@ -433,7 +469,8 @@ class Installer:
             return
 
         for repo, (src, dst) in zip(repos, pairs, strict=True):
-            if (dst / ".git").is_dir():
+            # a file in a submodule or worktree
+            if (dst / ".git").exists():
                 click.echo(f"skip {dst}: already cloned")
                 continue
             if not self.dry_run:
@@ -469,32 +506,39 @@ class Installer:
 
             click.echo(f"{'link' if stub is None else 'stub'} {src} -> {dst}")
             backup = None
-            if not dst.is_symlink() and dst.exists():
+            if dst.is_symlink():
+                click.echo(f"replace {dst}: it linked to {dst.readlink()}")
+            elif dst.exists():
                 backup = dst.with_name(f"{dst.name}.bak.{datetime.now():%Y%m%d%H%M%S}")
                 click.echo(f"backup {dst} -> {backup}")
             if self.dry_run:
                 continue
 
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.is_symlink():
-                dst.unlink()
-            elif backup is not None:
-                dst.rename(backup)
-            if stub is not None:
-                dst.write_text(stub, encoding="utf-8", newline="\n")
-                continue
+            # Created under another name first, so a failure leaves the old dotfile in place
+            tmp = dst.with_name(f".{dst.name}.tmp")
+            tmp.unlink(missing_ok=True)
             try:
-                dst.symlink_to(src)
+                if stub is None:
+                    tmp.symlink_to(src)
+                else:
+                    tmp.write_text(stub, encoding="utf-8", newline="\n")
             except OSError as e:
                 if getattr(e, "winerror", None) != ERROR_PRIVILEGE_NOT_HELD:
                     raise
                 raise InstallerError(
                     f"cannot symlink {dst}: give the entry a stub or an os list without windows"
                 ) from e
+            if dst.is_symlink():
+                dst.unlink()
+            elif backup is not None:
+                dst.rename(backup)
+            tmp.rename(dst)
 
     def ensure_gitconfig_local(self) -> None:
         path = self.home / ".gitconfig.local"
-        if path.exists():
+        # a dangling symlink too: its target may be on a volume that is not mounted
+        if path.is_symlink() or path.exists():
             click.echo(f"skip {path}: already exists")
             return
         click.echo(f"create {path}: set your git user.name/user.email there")
@@ -519,7 +563,7 @@ class Installer:
             return
         names = self.config_mgr.nerd_fonts
         if not self.upgrade:
-            installed = [n for n in names if any((font_dir / n).glob("*.ttf"))]
+            installed = [n for n in names if font_release(font_dir / n)]
             for name in installed:
                 click.echo(f"skip {font_dir / name}: already installed (--upgrade to update)")
             names = [n for n in names if n not in installed]
@@ -530,9 +574,7 @@ class Installer:
         # dry run stays offline: report the archives without resolving the release
         tag, assets = ("", {}) if self.dry_run else self._nerd_font_assets()
         for name in names:
-            release_file = font_dir / name / FONT_RELEASE_FILE
-            installed = release_file.read_text("utf-8").strip() if release_file.is_file() else ""
-            if tag and installed == tag:
+            if tag and font_release(font_dir / name) == tag:
                 click.echo(f"skip {font_dir / name}: nerd-fonts {tag} already installed")
                 continue
             click.echo(f"download nerd-fonts {name}.tar.xz -> {font_dir / name}")
@@ -541,6 +583,9 @@ class Installer:
                 self._install_font(font_dir / name, tag, fetch(url), digest)
 
         if self.system == SupportedSystems.LINUX:
+            if shutil.which("fc-cache") is None and not self.dry_run:
+                click.echo("skip the font cache: fc-cache not found in PATH", err=True)
+                return
             run(["fc-cache", "-f", str(font_dir)], dry_run=self.dry_run)
 
     def _install_font(self, dst: Path, tag: str, archive: bytes, digest: str) -> None:
@@ -556,7 +601,7 @@ class Installer:
                 unregister_windows_font(ttf)
             for ttf in current:
                 register_windows_font(ttf)
-        # written last so a failed registration is retried by the next --upgrade
+        # written last so the next run retries a failed registration
         (dst / FONT_RELEASE_FILE).write_text(f"{tag}\n", encoding="utf-8")
 
     @staticmethod
@@ -612,9 +657,7 @@ class Installer:
     @staticmethod
     def _check_go_tools(go: str, installed: dict[str, Path]) -> dict[str, tuple[bool, str]]:
         """Whether each installed tool needs a rebuild, and why: newer module or older Go build."""
-        current_go = subprocess.run(
-            [go, "env", "GOVERSION"], capture_output=True, text=True, check=True
-        ).stdout.strip()
+        current_go = run_captured([go, "env", "GOVERSION"], check=True).stdout.strip()
         builds = {pkg: go_build_info(go, binary) for pkg, binary in installed.items()}
         # module@query for every tool whose version is not one exact release, e.g. @latest
         queries = {}
