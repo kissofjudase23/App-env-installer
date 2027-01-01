@@ -11,10 +11,10 @@ dependencies = [
 dev = [
     "actionlint-py>=1.7.12.25",
     "pytest>=9.2.0",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist>=3.9.0",
     "ruff",
-    "shellcheck-py>=0.11.0.1",
-    "shfmt-py>=4.2.0",
+    "shellcheck-py>=0.12.0.1",
+    "shfmt-py>=4.3.0",
 ]
 
 [tool.uv]
